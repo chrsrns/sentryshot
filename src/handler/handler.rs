@@ -1078,9 +1078,12 @@ pub struct AudioWsQuery {
 }
 
 /// `GET /api/monitor/audio?token=` — `route_no_auth` WS upgrade.
-/// `Origin` host:port must match the request `Host` (a browser WS
-/// can't set `X-CSRF-TOKEN`) and is checked BEFORE the token is
-/// consumed so a bad-Origin probe never burns it.
+/// `Origin` host:port must match the request authority —
+/// `X-Forwarded-Host` when present, `Host` otherwise, with
+/// `X-Forwarded-Proto` supplying the port for port-less authorities
+/// (a browser WS can't set `X-CSRF-TOKEN` or forwarded headers). The
+/// check runs BEFORE the token is consumed so a bad-Origin probe
+/// never burns it.
 pub async fn audio_ws_handler(
     State(state): State<Arc<AudioRouteState>>,
     Query(query): Query<AudioWsQuery>,
@@ -1097,13 +1100,15 @@ pub async fn audio_ws_handler(
         .into_response()
 }
 
-/// `Origin` host:port == request `Host`, port-normalized (absent =
-/// scheme default). Missing `Origin` fails closed.
+/// `Origin` host:port == the request authority, port-normalized.
+/// The authority is `X-Forwarded-Host` when the header is present
+/// (first comma entry — a present-but-mismatched XFH never falls back
+/// to `Host`), `Host` otherwise. A port-less authority derives its
+/// port from `X-Forwarded-Proto` (`https` ⇒ 443, else 80). Missing
+/// `Origin` — and any malformed header the check actually consults —
+/// fails closed.
 fn origin_matches_host(headers: &HeaderMap) -> bool {
-    let (Some(origin), Some(host)) = (
-        headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()),
-        headers.get(header::HOST).and_then(|v| v.to_str().ok()),
-    ) else {
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
         return false;
     };
     let Ok(origin_url) = url::Url::parse(origin) else {
@@ -1119,15 +1124,69 @@ fn origin_matches_host(headers: &HeaderMap) -> bool {
             80
         }
     });
-    // `Host` may omit the port — default to the request scheme's.
-    let (host_name, host_port) = match host.rsplit_once(':') {
+
+    let authority = match headers.get("x-forwarded-host") {
+        // XFH present ⇒ sole authority; `Host` not consulted, not required.
+        Some(v) => match v
+            .to_str()
+            .ok()
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+        {
+            Some(a) if !a.is_empty() => a,
+            _ => return false,
+        },
+        None => match headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+            Some(h) => h,
+            None => return false,
+        },
+    };
+
+    // The authority may omit the port — then `X-Forwarded-Proto`
+    // supplies the scheme default.
+    let (host_name, port) = match authority.rsplit_once(':') {
         Some((h, p)) => match p.parse::<u16>() {
             Ok(p) => (h, p),
-            Err(_) => (host, 80),
+            Err(_) => match forwarded_proto_port(headers) {
+                Some(p) => (authority, p),
+                None => return false,
+            },
         },
-        None => (host, 80),
+        None => match forwarded_proto_port(headers) {
+            Some(p) => (authority, p),
+            None => return false,
+        },
     };
-    host_name.eq_ignore_ascii_case(origin_host) && host_port == origin_port
+
+    trim_ipv6_brackets(host_name).eq_ignore_ascii_case(trim_ipv6_brackets(origin_host))
+        && port == origin_port
+}
+
+/// `X-Forwarded-Proto` ⇒ the authority's implied port (`https` ⇒ 443,
+/// `http` or absent ⇒ 80). `None` = present but malformed — only
+/// reachable while the check is consulting it.
+fn forwarded_proto_port(headers: &HeaderMap) -> Option<u16> {
+    match headers.get("x-forwarded-proto") {
+        Some(v) => match v
+            .to_str()
+            .ok()
+            .and_then(|s| s.split(',').next())
+            .map(str::trim)
+        {
+            Some(p) if p.eq_ignore_ascii_case("https") => Some(443),
+            Some(p) if p.eq_ignore_ascii_case("http") => Some(80),
+            _ => None,
+        },
+        None => Some(80),
+    }
+}
+
+/// `Host: [::1]` ≡ an `Origin` whose `host_str` brackets the literal —
+/// strip the pair from either side before comparing.
+fn trim_ipv6_brackets(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
 }
 
 /// Client→server ctrl — only the direction verbs are meaningful;

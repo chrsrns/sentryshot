@@ -898,6 +898,213 @@ mod audio_tests {
         assert!(!origin_matches_host(&headers));
     }
 
+    /// A TLS-terminating proxy preserves `Host` without a port and sets
+    /// `X-Forwarded-Host` + `X-Forwarded-Proto` — the `Origin` match must
+    /// resolve against the forwarded authority.
+    #[test]
+    fn origin_forwarded_host_proto_https_match() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("cam.local:2020"));
+        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    #[test]
+    fn origin_forwarded_host_explicit_port_match() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net:8443"),
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net:8443"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    /// A present `X-Forwarded-Host` is the sole authority — a `Host` that
+    /// would match `Origin` must not rescue a mismatched XFH.
+    #[test]
+    fn origin_forwarded_host_mismatch_rejected() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("cam.local:8080"));
+        headers.insert("x-forwarded-host", HeaderValue::from_static("evil.example"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://cam.local:8080"),
+        );
+        assert!(!origin_matches_host(&headers));
+    }
+
+    /// `Host` is not even required once XFH is present (e.g. an H2 proxy
+    /// that maps `:authority` away).
+    #[test]
+    fn origin_forwarded_host_present_host_absent() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net:8443"),
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net:8443"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    /// Proxies that preserve `Host` and set `X-Forwarded-Proto` without
+    /// `X-Forwarded-Host` (the canonical nginx/Caddy config): the port is
+    /// derived from XFP regardless of authority source.
+    #[test]
+    fn origin_host_with_forwarded_proto_https_match() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("cam.local"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.local"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    #[test]
+    fn origin_forwarded_host_no_proto_defaults_80() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://cam.ts.net"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    /// Proxy chains append — the first entry is the client-facing one.
+    #[test]
+    fn origin_forwarded_host_comma_chain_first_entry() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net, internal.local"),
+        );
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    #[test]
+    fn origin_forwarded_proto_case_insensitive() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("HTTPS"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    #[test]
+    fn origin_forwarded_headers_whitespace_trimmed() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net , internal.local"),
+        );
+        headers.insert(
+            "x-forwarded-proto",
+            HeaderValue::from_static(" https , http"),
+        );
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    /// `url` normalizes a default port away — an explicit `:443` in the
+    /// `Origin` is equivalent to an XFP-derived 443.
+    #[test]
+    fn origin_explicit_default_port_equivalent() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net:443"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    /// `url::Url::host_str` returns the IPv6 literal bracketed, and a
+    /// `Host` may arrive unbracketed — the compare must not hinge on
+    /// the bracket pair.
+    #[test]
+    fn origin_ipv6_literal_match() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("[::1]:2020"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://[::1]:2020"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    /// A malformed XFP fails closed only when actually consulted — the
+    /// authority here has no explicit port.
+    #[test]
+    fn origin_malformed_proto_consulted_rejected() {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net"));
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("garbage"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net"),
+        );
+        assert!(!origin_matches_host(&headers));
+    }
+
+    /// The same malformed XFP is never consulted when the authority
+    /// carries an explicit port.
+    #[test]
+    fn origin_malformed_proto_unconsulted_ignored() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net:8443"),
+        );
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("garbage"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net:8443"),
+        );
+        assert!(origin_matches_host(&headers));
+    }
+
+    #[test]
+    fn origin_empty_forwarded_host_rejected() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("cam.ts.net"));
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static(", internal.local"),
+        );
+        headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+        headers.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("https://cam.ts.net"),
+        );
+        assert!(!origin_matches_host(&headers));
+    }
+
     #[test]
     fn busy_ctrl_carries_the_denied_verb() {
         let axum::extract::ws::Message::Text(text) = busy_ctrl() else {
