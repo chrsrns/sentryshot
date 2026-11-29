@@ -187,8 +187,11 @@ Response `200` carries `Cache-Control: no-store`:
 WebSocket upgrade carrying the two-way audio channel. A browser
 `WebSocket` can't set the `X-CSRF-TOKEN` header, so the handshake
 authenticates on the consumed single-use token and the `Origin`
-header must match the request `Host` (host:port, port-normalized) —
-a mismatch or missing `Origin` gets `403` *before* the token is
+header must match the request authority (host:port, port-normalized).
+Behind a reverse proxy the authority is `X-Forwarded-Host` (first
+entry) when present, otherwise `Host`; when the authority carries no
+port it is derived from `X-Forwarded-Proto` (`https` ⇒ 443, else 80)
+— a mismatch or missing `Origin` gets `403` *before* the token is
 consumed; an unknown or expired token gets `401`.
 
 Text frames carry JSON ctrls. Client→server direction verbs:

@@ -917,7 +917,10 @@ mod audio_tests {
     #[test]
     fn origin_forwarded_host_explicit_port_match() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net:8443"));
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net:8443"),
+        );
         headers.insert(
             header::ORIGIN,
             HeaderValue::from_static("https://cam.ts.net:8443"),
@@ -944,7 +947,10 @@ mod audio_tests {
     #[test]
     fn origin_forwarded_host_present_host_absent() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net:8443"));
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net:8443"),
+        );
         headers.insert(
             header::ORIGIN,
             HeaderValue::from_static("https://cam.ts.net:8443"),
@@ -1070,7 +1076,10 @@ mod audio_tests {
     #[test]
     fn origin_malformed_proto_unconsulted_ignored() {
         let mut headers = HeaderMap::new();
-        headers.insert("x-forwarded-host", HeaderValue::from_static("cam.ts.net:8443"));
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static("cam.ts.net:8443"),
+        );
         headers.insert("x-forwarded-proto", HeaderValue::from_static("garbage"));
         headers.insert(
             header::ORIGIN,
@@ -1083,7 +1092,10 @@ mod audio_tests {
     fn origin_empty_forwarded_host_rejected() {
         let mut headers = HeaderMap::new();
         headers.insert(header::HOST, HeaderValue::from_static("cam.ts.net"));
-        headers.insert("x-forwarded-host", HeaderValue::from_static(", internal.local"));
+        headers.insert(
+            "x-forwarded-host",
+            HeaderValue::from_static(", internal.local"),
+        );
         headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
         headers.insert(
             header::ORIGIN,
