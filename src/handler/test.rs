@@ -1044,8 +1044,9 @@ mod audio_tests {
         assert!(origin_matches_host(&headers));
     }
 
-    /// `url::Url::host_str` strips the brackets an IPv6-literal `Host`
-    /// carries — the compare must not fail on the bracket pair.
+    /// `url::Url::host_str` returns the IPv6 literal bracketed, and a
+    /// `Host` may arrive unbracketed — the compare must not hinge on
+    /// the bracket pair.
     #[test]
     fn origin_ipv6_literal_match() {
         let mut headers = HeaderMap::new();

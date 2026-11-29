@@ -190,7 +190,8 @@ authenticates on the consumed single-use token and the `Origin`
 header must match the request authority (host:port, port-normalized).
 Behind a reverse proxy the authority is `X-Forwarded-Host` (first
 entry) when present, otherwise `Host`; when the authority carries no
-port it is derived from `X-Forwarded-Proto` (`https` ⇒ 443, else 80)
+port it is derived from `X-Forwarded-Proto` (`https` ⇒ 443, `http` ⇒
+80, anything else rejects)
 — a mismatch or missing `Origin` gets `403` *before* the token is
 consumed; an unknown or expired token gets `401`.
 
