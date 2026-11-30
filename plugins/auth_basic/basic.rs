@@ -18,6 +18,7 @@ use plugin::{
     types::{NewAuthError, NewAuthFn, Router, Templates},
 };
 use rand::{Rng, distr::Alphanumeric};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     ffi::c_char,
@@ -132,9 +133,9 @@ impl BasicAuth {
         headers: &HeaderMap<HeaderValue>,
     ) -> Option<ValidateLoginResponse> {
         let auth_header = headers.get("Authorization")?;
-        let Ok(auth_header_str) = auth_header.to_str() else {
+        if auth_header.to_str().is_err() {
             return None;
-        };
+        }
 
         let auth_header = Basic::decode(auth_header)?;
         let Ok(username) = Username::try_from(auth_header.username().to_owned()) else {
@@ -144,10 +145,19 @@ impl BasicAuth {
 
         let account = {
             let data_guard = self.data.lock().await;
-            if let Some(res) = data_guard.response_cache.get(auth_header_str) {
-                return res.clone();
+            let account = data_guard.account_by_name(&username);
+            // Cached valid responses are keyed by account, so distinct
+            // wire encodings of the same credentials share one entry;
+            // the digest check keeps a wrong password from hitting.
+            if let Some(account) = &account {
+                if let Some(cached) = data_guard.response_cache.get(&account.id) {
+                    let digest = password_digest(plain_password);
+                    if constant_time_eq(&digest, &cached.password_digest) {
+                        return Some(cached.response.clone());
+                    }
+                }
             }
-            data_guard.account_by_name(&username)
+            account
         };
 
         let Some(account) = account else {
@@ -168,17 +178,23 @@ impl BasicAuth {
             .passwords_match(account.password, plain_password.to_owned())
             .await
         {
-            let response = Some(ValidateLoginResponse {
+            let response = ValidateLoginResponse {
                 is_admin: account.is_admin,
                 stored_token: account.token,
-            });
+            };
             // Only cache valid responses.
             self.data
                 .lock()
                 .await
                 .response_cache
-                .insert(auth_header_str.to_owned(), response.clone());
-            response
+                .insert(
+                    account.id.clone(),
+                    CachedLogin {
+                        password_digest: password_digest(plain_password),
+                        response: response.clone(),
+                    },
+                );
+            Some(response)
         } else {
             log_failed_login(&self.logger, &username);
             None
@@ -221,6 +237,10 @@ impl BasicAuth {
 pub struct ValidateLoginResponse {
     pub is_admin: bool,
     pub stored_token: String,
+}
+
+fn password_digest(plain_password: &str) -> [u8; 32] {
+    Sha256::digest(plain_password.as_bytes()).into()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -323,10 +343,18 @@ impl Authenticator for BasicAuth {
     }
 }
 
+struct CachedLogin {
+    // Sha256 of the plaintext password this response was minted for.
+    password_digest: [u8; 32],
+    response: ValidateLoginResponse,
+}
+
 struct BasicAuthData {
     path: PathBuf, // Path to `accounts.json`.
     accounts: HashMap<AccountId, Account>,
-    response_cache: HashMap<String, Option<ValidateLoginResponse>>,
+    // Valid logins, keyed by account — a wrong password must still
+    // miss, so each entry stores the digest of the accepted plaintext.
+    response_cache: HashMap<AccountId, CachedLogin>,
     rt_handle: Handle,
 }
 
@@ -576,6 +604,29 @@ mod tests {
         assert!(!task.is_finished());
         drop(guard);
         assert!(task.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_response_cache_keyed_by_account() {
+        let (_tmp, auth) = new_test_auth();
+
+        fn login_headers(u: &str, p: &str) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            headers.insert("Authorization", headers::Authorization::basic(u, p).0.encode());
+            headers
+        }
+
+        // Repeated valid logins for one account collapse to a single entry.
+        for _ in 0..3 {
+            assert!(auth.validate_login(&login_headers("user", "pass2")).await.is_some());
+        }
+        assert_eq!(1, auth.data.lock().await.response_cache.len());
+
+        // A second account adds one more; failures grow nothing.
+        assert!(auth.validate_login(&login_headers("admin", "pass1")).await.is_some());
+        assert!(auth.validate_login(&login_headers("admin", "wrong")).await.is_none());
+        assert!(auth.validate_login(&login_headers("nil", "x")).await.is_none());
+        assert_eq!(2, auth.data.lock().await.response_cache.len());
     }
 
     #[tokio::test]
