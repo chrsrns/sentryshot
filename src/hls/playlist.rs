@@ -613,9 +613,7 @@ impl PlaylistState {
         while i < self.next_segments_on_hold.len() {
             if segment.id() > self.next_segments_on_hold[i].prev_id {
                 let req = self.next_segments_on_hold.swap_remove(i);
-                req.res_tx
-                    .send(segment.clone())
-                    .expect("sender should still be alive");
+                _ = req.res_tx.send(segment.clone());
             } else {
                 i += 1;
             }
@@ -971,5 +969,29 @@ stream.m3u8
 #EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part0.mp4\"
 ";
         assert_eq!(want, String::from_utf8(got).unwrap());
+    }
+
+    #[test]
+    fn segment_finalized_tolerates_dropped_waiter() {
+        // A parked next-segment request whose receiver went away
+        // (client abort) must not panic the finalization path.
+        let mut state = new_empty_playlist_state();
+        let (res_tx, res_rx) = oneshot::channel::<Arc<SegmentFinalized>>();
+        drop(res_rx);
+        state
+            .next_segments_on_hold
+            .push(NextSegmentRequest { prev_id: 0, res_tx });
+
+        let segment = Arc::new(SegmentFinalized::new(
+            1,
+            0,
+            UnixH264::new(0),
+            "seg1".to_owned(),
+            Vec::new(),
+            DurationH264::new(1),
+        ));
+        state.segment_finalized(&segment);
+
+        assert_eq!(0, state.next_segments_on_hold.len());
     }
 }
