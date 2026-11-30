@@ -2,7 +2,7 @@
 
 // @ts-check
 
-import { htmlToElem } from "../libs/common.js";
+import { htmlToElem, escapeHtml } from "../libs/common.js";
 
 /**
  * @typedef {Object} Modal
@@ -135,9 +135,9 @@ function newModalSelect(name, options, onSelect, $parent) {
 		for (const option of options) {
 			const elem = htmlToElem(/* HTML */ `
 				<span
-					data="${option}"
+					data="${escapeHtml(option)}"
 					class="js-option px-2 border text-1.5 border-color1 text-color"
-					>${option}</span
+					>${escapeHtml(option)}</span
 				>
 			`);
 			optionElems.push(elem);

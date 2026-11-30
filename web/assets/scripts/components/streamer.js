@@ -2,7 +2,13 @@
 
 // @ts-check
 
-import { uniqueID, sleep, relativePathname, htmlToElem } from "../libs/common.js";
+import {
+	uniqueID,
+	sleep,
+	relativePathname,
+	htmlToElem,
+	escapeHtml,
+} from "../libs/common.js";
 import { newFeed } from "./feed.js";
 import Hls from "../vendor/hls.js";
 
@@ -96,9 +102,9 @@ function newSlowPollStream(monitor, preferLowRes, buttons = []) {
 					class="player-overlay absolute flex bg-color1 text-color text-1.3 px-1"
 					style="z-index: 2; left: 0; top: 0; border: none; border-bottom-right-radius: var(--radius-md);"
 				>
-					${monitor.name}${codec === ""
+					${escapeHtml(monitor.name)}${codec === ""
 						? ""
-						: `<span class="player-overlay-codec" style="margin-left: 0.4em; opacity: 0.7;">${codec}</span>`}
+						: `<span class="player-overlay-codec" style="margin-left: 0.4em; opacity: 0.7;">${escapeHtml(codec)}</span>`}
 				</div>`,
 			),
 			$overlay,
@@ -287,7 +293,7 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 					>
 						<span class="p-1"
 							>live stream uses a codec this browser can't play:
-							${codecs.split(".")[0]}</span
+							${escapeHtml(codecs.split(".")[0])}</span
 						>
 					</div>
 				`),

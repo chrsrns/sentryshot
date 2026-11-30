@@ -2,7 +2,7 @@
 
 // @ts-check
 
-import { sortByName, htmlToElem } from "../libs/common.js";
+import { sortByName, htmlToElem, escapeHtml } from "../libs/common.js";
 import { newTimeNow } from "../libs/time.js";
 import { newModalSelect } from "../components/modal.js";
 
@@ -727,8 +727,8 @@ function newSelectOne(options, onSelect, alias) {
 			<span
 				class="js-select-one-item px-2 text-1.5 bg-color2 hover:bg-color3"
 				style="display: block ruby; border-top-width: 2px;"
-				data="${option.id}"
-				>${option.label}</span
+				data="${escapeHtml(option.id)}"
+				>${escapeHtml(option.label)}</span
 			>
 		`;
 	}

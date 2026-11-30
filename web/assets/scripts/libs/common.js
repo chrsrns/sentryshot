@@ -402,6 +402,21 @@ function sanitizeMonitorName(name, ip) {
 	return `Camera-${ip.replaceAll(".", "-")}`;
 }
 
+/**
+ * Escape a string for interpolation into htmlToElem markup — safe in
+ * both text-node and double-quoted-attribute contexts. `&` first.
+ * @param {string} s
+ * @return {string}
+ */
+function escapeHtml(s) {
+	return s
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&#39;");
+}
+
 export {
 	fetchGet,
 	fetchPost,
@@ -422,4 +437,5 @@ export {
 	relativePathname,
 	sleep,
 	htmlToElem,
+	escapeHtml,
 };

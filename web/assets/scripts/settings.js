@@ -13,6 +13,7 @@ import {
 	removeEmptyValues,
 	relativePathname,
 	htmlToElem,
+	escapeHtml,
 } from "./libs/common.js";
 import {
 	newForm,
@@ -87,9 +88,9 @@ function newCategoryNav(data, label, c = "text-color") {
 	return htmlToElem(/* HTML */ `
 		<li
 			class="flex items-center py-1 px-4 border border-color3 hover:bg-color3"
-			data="${data}"
+			data="${escapeHtml(data)}"
 		>
-			<span class="text-2 ${c}">${label}</span>
+			<span class="text-2 ${c}">${escapeHtml(label)}</span>
 		</li>
 	`);
 }
@@ -261,7 +262,7 @@ function newCategory(title, icon, form, onNav) {
 		},
 		/** @param {string} title */
 		setTitle(title) {
-			$subTitle.innerHTML = title;
+			$subTitle.textContent = title;
 		},
 
 		closeSubcategory,
@@ -1040,7 +1041,7 @@ function newSelectMonitorField(monitors) {
 			[
 				htmlToElem(/* HTML */ `
 					<span class="mr-auto pr-2 text-color" style="user-select: none;"
-						>${name}</span
+						>${escapeHtml(name)}</span
 					>
 				`),
 				htmlToElem(
