@@ -12,7 +12,7 @@ void reporter(void *user_data, const char *format, va_list args) {
   f = malloc(strlen(prefix) + strlen(format) + 1);
   strcpy(f, prefix);
   strcat(f, format);
-  fprintf(stderr, f, args);
+  vfprintf(stderr, f, args);
   free(f);
 }
 
