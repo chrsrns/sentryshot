@@ -117,8 +117,12 @@ impl ObjectDetectionPlugin {
         {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("Failed to create object detector manager: {e}");
-                std::process::exit(1);
+                logger.log(LogEntry::new2(
+                    LogLevel::Error,
+                    "object",
+                    &format!("failed to create object detector manager; detection disabled: {e}"),
+                ));
+                DetectorManager::empty()
             }
         };
 
