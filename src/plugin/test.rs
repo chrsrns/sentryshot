@@ -2,7 +2,10 @@
 
 #![allow(clippy::unwrap_used)]
 
-use crate::{Router, check_plugin_version, find_plugin_path, get_version2, pre_load_plugin};
+use crate::{
+    FindPluginPathError, Router, check_plugin_version, find_plugin_path, get_version2,
+    pre_load_plugin,
+};
 use async_trait::async_trait;
 use axum::{body::Body, routing::get};
 use common::{
@@ -184,6 +187,24 @@ fn test_find_plugin_path_prefers_long() {
 fn test_find_plugin_path_not_found() {
     let dir = tempdir().unwrap();
     assert!(find_plugin_path(dir.path(), "test").is_err());
+}
+
+#[test]
+fn test_find_plugin_path_rejects_unsafe_names() {
+    let dir = tempdir().unwrap();
+    // `..` would traverse out of plugin_dir once interpolated into the
+    // filename.
+    let traversal = dir.path().join("libsentryshot_x.so");
+    std::fs::write(&traversal, b"").unwrap();
+    for name in ["../x", "a/b", "a\\b", "evil\nname", "a b", "a.b", "a\0b"] {
+        assert!(
+            matches!(
+                find_plugin_path(dir.path(), name),
+                Err(FindPluginPathError::InvalidName(_))
+            ),
+            "name {name:?} must be rejected"
+        );
+    }
 }
 
 // --- fixture cdylib ---

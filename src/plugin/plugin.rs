@@ -160,6 +160,9 @@ pub fn pre_load_plugin(
 
 #[derive(Debug, Error)]
 pub enum FindPluginPathError {
+    #[error("invalid plugin name: '{0}'")]
+    InvalidName(String),
+
     #[cfg(debug_assertions)]
     #[error(
         "plugin not found: {0} \n\npoint plugin_dir in sentryshot.yaml to generated ./plugin_dir symlink"
@@ -175,6 +178,20 @@ pub fn find_plugin_path(
     plugin_dir: &Path,
     plugin_name: &str,
 ) -> Result<PathBuf, FindPluginPathError> {
+    // The name is interpolated into the .so filename — restrict the
+    // charset so it can never escape plugin_dir. The error echoes the
+    // name sanitized so control chars can't corrupt the log sink.
+    fn is_allowed(c: char) -> bool {
+        c.is_ascii_alphanumeric() || c == '_' || c == '-'
+    }
+    if plugin_name.is_empty() || !plugin_name.chars().all(is_allowed) {
+        let sanitized: String = plugin_name
+            .chars()
+            .map(|c| if is_allowed(c) { c } else { '?' })
+            .collect();
+        return Err(FindPluginPathError::InvalidName(sanitized));
+    }
+
     // The short name is used during development.
     let long = plugin_dir.join(format!("libsentryshot_{plugin_name}.so"));
     let short = plugin_dir.join(format!("lib{plugin_name}.so"));
