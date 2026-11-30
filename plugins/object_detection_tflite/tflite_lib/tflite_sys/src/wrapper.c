@@ -195,8 +195,8 @@ void c_poke_devices() {
     TfLiteOpaqueDelegate *delegate =
         edgetpu_create_delegate(device.type, device.path, NULL, 0);
     if (delegate != NULL) {
-      continue;
+      edgetpu_free_delegate(delegate);
     }
-    edgetpu_free_delegate(delegate);
   }
+  edgetpu_free_devices(devices);
 }
