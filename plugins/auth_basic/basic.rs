@@ -76,6 +76,10 @@ pub struct BasicAuth {
     // Limit parallel hashing operations to mitigate resource exhaustion attacks.
     hash_lock: Mutex<()>,
 
+    // Argon2 hash verified against when the username is unknown — every
+    // well-formed credential attempt pays the hash cost.
+    dummy_password_hash: String,
+
     logger: ArcLogger,
     rt_handle: Handle,
 }
@@ -113,6 +117,7 @@ impl BasicAuth {
         let auth = BasicAuth {
             data: Mutex::new(data),
             hash_lock: Mutex::new(()),
+            dummy_password_hash: new_dummy_password_hash(),
             logger,
             rt_handle,
         };
@@ -142,13 +147,21 @@ impl BasicAuth {
             if let Some(res) = data_guard.response_cache.get(auth_header_str) {
                 return res.clone();
             }
-            let account = data_guard.account_by_name(&username)?;
-            if username != account.username {
-                return None;
-            }
-            // Release lock.
-            drop(data_guard);
-            account
+            data_guard.account_by_name(&username)
+        };
+
+        let Some(account) = account else {
+            // Verify the plaintext against a dummy hash so an unknown
+            // user pays the same cost as a known one — no
+            // username-enumeration timing oracle.
+            _ = self
+                .passwords_match(
+                    self.dummy_password_hash.clone(),
+                    plain_password.to_owned(),
+                )
+                .await;
+            log_failed_login(&self.logger, &username);
+            return None;
         };
 
         if self
@@ -174,7 +187,7 @@ impl BasicAuth {
 
     async fn passwords_match(&self, hash: String, plaintext: String) -> bool {
         // Lock hash_lock to prevent parallel password verifications.
-        let _hash_guard = self.hash_lock.lock();
+        let _hash_guard = self.hash_lock.lock().await;
 
         self.rt_handle
             .spawn_blocking(move || {
@@ -184,6 +197,20 @@ impl BasicAuth {
                 Argon2::default()
                     .verify_password(plaintext.as_bytes(), &parsed_hash)
                     .is_ok()
+            })
+            .await
+            .expect("join")
+    }
+
+    async fn generate_password_hash(&self, plain_password: String) -> String {
+        let _hash_guard = self.hash_lock.lock().await;
+        self.rt_handle
+            .spawn_blocking(move || {
+                let salt = SaltString::generate(&mut OsRng);
+                Argon2::default()
+                    .hash_password(plain_password.as_bytes(), &salt)
+                    .expect("panic if password generation fails")
+                    .to_string()
             })
             .await
             .expect("join")
@@ -251,7 +278,7 @@ impl Authenticator for BasicAuth {
             accont.id = req.id;
             accont.username = req.username;
             if let Some(new_password) = req.plain_password {
-                accont.password = generate_password_hash(&self.rt_handle, new_password).await;
+                accont.password = self.generate_password_hash(new_password).await;
             }
             accont.is_admin = req.is_admin;
             accont.token = gen_token();
@@ -265,7 +292,7 @@ impl Authenticator for BasicAuth {
             let updated_account = Account {
                 id: req.id,
                 username: req.username,
-                password: generate_password_hash(&self.rt_handle, new_password).await,
+                password: self.generate_password_hash(new_password).await,
                 is_admin: req.is_admin,
                 token: gen_token(),
             };
@@ -336,17 +363,14 @@ impl BasicAuthData {
     }
 }
 
-async fn generate_password_hash(rt_handle: &Handle, plain_password: String) -> String {
-    rt_handle
-        .spawn_blocking(move || {
-            let salt = SaltString::generate(&mut OsRng);
-            Argon2::default()
-                .hash_password(plain_password.as_bytes(), &salt)
-                .expect("panic if password generation fails")
-                .to_string()
-        })
-        .await
-        .expect("join")
+// One-shot argon2 hash used for unknown-user verifications. Fresh salt
+// each boot; the value is fixed for the process lifetime.
+fn new_dummy_password_hash() -> String {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(b"dummy-password", &salt)
+        .expect("panic if password generation fails")
+        .to_string()
 }
 
 // Generates a CSRF-token.
@@ -479,6 +503,7 @@ mod tests {
         let auth = BasicAuth {
             data: Mutex::new(data),
             hash_lock: Mutex::new(()),
+            dummy_password_hash: PASS1.to_owned(),
             logger: DummyLogger::new(),
             rt_handle: tokio::runtime::Handle::current(),
         };
@@ -531,6 +556,26 @@ mod tests {
             assert_eq!(is_admin, valid_login.is_admin);
             assert_eq!(token_valid, valid_login.token_valid);
         }
+    }
+
+    #[tokio::test]
+    async fn test_validate_login_unknown_user_pays_hash_cost() {
+        let (_tmp, auth) = new_test_auth();
+        let auth = std::sync::Arc::new(auth);
+
+        let auth_header = headers::Authorization::basic("nil", "pass");
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", auth_header.0.encode());
+
+        // Hold hash_lock: if validate_login reaches the argon2 path it
+        // blocks here; an early None on the unknown user would not.
+        let guard = auth.hash_lock.lock().await;
+        let auth2 = std::sync::Arc::clone(&auth);
+        let task = tokio::spawn(async move { auth2.validate_login(&headers).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!task.is_finished());
+        drop(guard);
+        assert!(task.await.unwrap().is_none());
     }
 
     #[tokio::test]
