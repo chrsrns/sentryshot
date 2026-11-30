@@ -71,6 +71,9 @@ pub enum NewDetectorError {
 
     #[error("unexpected number of output dims: got={0} want={1}")]
     UnexpectedNumberOfOutputDims(usize, usize),
+
+    #[error("invalid output dims: {0:?}")]
+    InvalidOutputDims([u16; 3]),
 }
 
 const ERROR_CREATE_FROM_FILE: c_int = 10000;
@@ -211,6 +214,7 @@ impl TfliteDetector {
                     let input_tensor = InputTensor::new(c_detector.0, 0);
                     let output_tensor = OutputTensor::new(c_detector.0, 0);
                     let output_dims = output_tensor.get_dims()?;
+                    validate_nolo_output_dims(output_dims)?;
                     Nolo {
                         input_quantization_params: input_tensor.quantization_params(),
                         output_quantization_params: output_tensor.quantization_params(),
@@ -573,8 +577,18 @@ fn parse_odapi_tensors_output(
     Ok(detections)
 }
 
+// Output layout is [batch=1, classes+4, items]; anything else is a
+// malformed model — checked at load so parse can trust the shape.
+fn validate_nolo_output_dims(dims: [u16; 3]) -> Result<(), NewDetectorError> {
+    if dims[0] == 1 && dims[1] >= 5 && dims[2] >= 1 {
+        Ok(())
+    } else {
+        Err(NewDetectorError::InvalidOutputDims(dims))
+    }
+}
+
 fn parse_nolo_tensor_output(data: &[f32], dims: [u16; 3]) -> Vec<Detection> {
-    assert_eq!(data.len(), usize::from(dims[1]) * usize::from(dims[2]));
+    debug_assert_eq!(data.len(), usize::from(dims[1]) * usize::from(dims[2]));
     // Number of classes plus 4.
     let num_classes4 = dims[1];
     let num_classes = num_classes4 - 4;
@@ -1036,5 +1050,15 @@ mod tests {
     #[test_case("/sys/bus/usb/devices/1-1.2.3-1", None; "3 parts")]
     fn test_parse_device_path(input: &str, want: Option<DevicePath>) {
         assert_eq!(want, DevicePath::new(input));
+    }
+
+    #[test_case([1, 5, 1], true; "minimal")]
+    #[test_case([1, 10, 100], true; "typical")]
+    #[test_case([2, 5, 1], false; "batch gt 1 still trips the len assert")]
+    #[test_case([1, 4, 1], false; "zero classes underflows")]
+    #[test_case([1, 5, 0], false; "zero items")]
+    #[test_case([0, 5, 1], false; "zero batch")]
+    fn test_validate_nolo_output_dims(dims: [u16; 3], want_ok: bool) {
+        assert_eq!(want_ok, validate_nolo_output_dims(dims).is_ok());
     }
 }
