@@ -107,7 +107,8 @@ impl<'a> Templater<'a> {
 
         // ui_data plugin hook.
 
-        let ui_data_json = serde_json::to_string(&ui_data).expect("serialization to never fail");
+        let ui_data_json =
+            escape_ui_data_json(&serde_json::to_string(&ui_data).expect("serialization to never fail"));
 
         Some(HashMap::from([
             ("current_page", upon::Value::String(current_page)),
@@ -115,6 +116,13 @@ impl<'a> Templater<'a> {
             ("ui_data", upon::Value::String(ui_data_json)),
         ]))
     }
+}
+
+// The ui_data JSON is inlined into a non-executable script tag; rewriting
+// `<` to `\u003c` — a valid JSON escape that parses back to
+// `<` — means a `</script>` inside any string value can never close the tag.
+pub(crate) fn escape_ui_data_json(json: &str) -> String {
+    json.replace('<', "\\u003c")
 }
 
 /// Make the first character in a string uppercase.
