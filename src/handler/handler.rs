@@ -258,6 +258,17 @@ pub async fn vod_handler(
             return (StatusCode::INTERNAL_SERVER_ERROR, "error printed to logs").into_response();
         }
     };
+    if reader.trailing_bytes() > 0 {
+        state.logger.log(LogEntry::new(
+            LogLevel::Warning,
+            "app",
+            &monitor_id,
+            &format!(
+                "vod handler: {} trailing bytes trimmed from recording meta files",
+                reader.trailing_bytes()
+            ),
+        ));
+    }
     serve_mp4_content(&Method::GET, &headers, None, reader.size(), reader).await
 }
 
@@ -671,6 +682,16 @@ pub async fn recording_video_handler(
             return (StatusCode::INTERNAL_SERVER_ERROR, "see logs for details").into_response();
         }
     };
+    if video.trailing_bytes() > 0 {
+        state.logger.log(LogEntry::new2(
+            LogLevel::Warning,
+            "app",
+            &format!(
+                "video request: {} trailing bytes trimmed from recording meta file",
+                video.trailing_bytes()
+            ),
+        ));
+    }
 
     serve_mp4_content(
         &Method::GET,

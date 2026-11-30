@@ -46,6 +46,7 @@ struct QueryResult {
     meta_size: usize,
     size: usize,
     recs: Vec<Rec>,
+    trailing_bytes: u64,
 }
 
 #[pin_project]
@@ -131,6 +132,12 @@ impl VodReader {
     pub fn size(&self) -> u64 {
         u64::try_from(self.r.size).expect("u64 fit usize")
     }
+
+    // Sum of bytes trimmed off rec meta tails on read (corrupt-tail
+    // indicator).
+    pub fn trailing_bytes(&self) -> u64 {
+        self.r.trailing_bytes
+    }
 }
 
 // Codec family of an RFC 6381 codec string: the prefix before the first
@@ -199,6 +206,7 @@ async fn execute_query(
     }
 
     let mut recs = Vec::new();
+    let mut trailing_bytes = 0;
     let mut params: Option<(RecordingId, TrackParameters)> = None;
 
     for rec in &recordings {
@@ -226,7 +234,8 @@ async fn execute_query(
                 .map_err(OpenFile)?,
         );
 
-        let (header, samples) = read_meta(&mut meta, meta_size).await?;
+        let (header, samples, trailing) = read_meta(&mut meta, meta_size).await?;
+        trailing_bytes += trailing;
         let rec_params = header.params();
 
         let samples: Vec<_> = samples
@@ -327,6 +336,7 @@ async fn execute_query(
         meta_size: meta.len(),
         size: meta_size + mdat_size,
         recs,
+        trailing_bytes,
     })))
 }
 

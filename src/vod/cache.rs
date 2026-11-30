@@ -114,6 +114,7 @@ mod tests {
             meta_size: 0,
             size: 0,
             recs: Vec::new(),
+            trailing_bytes: 0,
         })
     }
 
@@ -139,6 +140,7 @@ mod tests {
             meta_size: 0,
             size: 100,
             recs: Vec::new(),
+            trailing_bytes: 0,
         });
         cache.add(key(5), e.clone()).await;
         assert!(cache.get(&key(3)).await.is_none());

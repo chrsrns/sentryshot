@@ -123,6 +123,12 @@ enum ConvertError {
 async fn convert(meta_path: PathBuf, mdat_path: &Path) -> Result<(), ConvertError> {
     use ConvertError::*;
     let mut video_reader = new_video_reader(&meta_path, mdat_path, 0, &None).await?;
+    if video_reader.trailing_bytes() > 0 {
+        eprintln!(
+            "warning: {} trailing bytes trimmed from recording meta file",
+            video_reader.trailing_bytes()
+        );
+    }
 
     let mut mp4_path = meta_path.clone();
     mp4_path.set_extension("mp4");

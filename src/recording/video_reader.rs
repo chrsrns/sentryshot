@@ -36,6 +36,7 @@ where
     pos: usize, // current reading index
 
     last_modified: std::time::SystemTime,
+    trailing_bytes: u64,
     read_state: ReadState,
 }
 
@@ -46,6 +47,11 @@ where
 {
     pub fn last_modified(&self) -> std::time::SystemTime {
         self.last_modified
+    }
+
+    // Bytes trimmed off the meta tail on read (corrupt-tail indicator).
+    pub fn trailing_bytes(&self) -> u64 {
+        self.trailing_bytes
     }
 
     pub fn size(&self) -> u64 {
@@ -100,6 +106,7 @@ pub async fn new_video_reader(
         mdat_size: usize::try_from(meta.mdat_size).expect("usize fit u32"),
         pos: 0,
         last_modified: meta.last_modified,
+        trailing_bytes: meta.trailing_bytes,
         meta: new_meta_cursor(meta),
         read_state: ReadState::State1,
     })
@@ -333,7 +340,7 @@ async fn read_video_metadata(meta_path: &Path) -> Result<VideoMetadata, ReadVide
             .map_err(OpenFile)?,
     );
 
-    let (header, samples) = read_meta(&mut meta, meta_size).await?;
+    let (header, samples, trailing_bytes) = read_meta(&mut meta, meta_size).await?;
     let params = header.params();
 
     let mut meta_buf = Vec::new();
@@ -343,6 +350,7 @@ async fn read_video_metadata(meta_path: &Path) -> Result<VideoMetadata, ReadVide
         buf: meta_buf,
         mdat_size,
         last_modified,
+        trailing_bytes,
     })
 }
 
@@ -361,6 +369,7 @@ pub(crate) struct VideoMetadata {
     pub(crate) buf: Vec<u8>,
     pub(crate) mdat_size: u32,
     pub(crate) last_modified: std::time::SystemTime,
+    pub(crate) trailing_bytes: u64,
 }
 
 impl AsyncRead for MetaCursor {
@@ -487,6 +496,7 @@ mod tests {
             mdat_size: 5,
             pos: 0,
             last_modified: UNIX_EPOCH,
+            trailing_bytes: 0,
             read_state: ReadState::State1,
         };
 
