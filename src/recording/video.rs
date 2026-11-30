@@ -165,13 +165,18 @@ pub enum ReadMetaError {
 
     #[error("read: {0}")]
     Read(std::io::Error),
+
+    #[error("file size {0} smaller than header size {1}")]
+    FileSmallerThanHeader(u64, u64),
 }
 
 // Reads header and all samples.
+// Returns the count of trailing bytes not divisible by SAMPLE_SIZE —
+// a corrupt tail that is trimmed rather than treated as an error.
 pub async fn read_meta<T>(
     mut file: T,
     file_size: u64,
-) -> Result<(MetaHeader, Vec<Sample>), ReadMetaError>
+) -> Result<(MetaHeader, Vec<Sample>, u64), ReadMetaError>
 where
     T: AsyncRead + Unpin,
 {
@@ -179,7 +184,10 @@ where
 
     let header = MetaHeader::from_reader(&mut file).await?;
     let header_size = u64::try_from(header.size())?;
-    let sample_count = usize::try_from((file_size - header_size) / u64::from(SAMPLE_SIZE_U8))?;
+    let Some(sample_area) = file_size.checked_sub(header_size) else {
+        return Err(FileSmallerThanHeader(file_size, header_size));
+    };
+    let sample_count = usize::try_from(sample_area / u64::from(SAMPLE_SIZE_U8))?;
 
     let mut buf = [0; SAMPLE_SIZE];
     let mut samples = vec![Sample::default(); sample_count];
@@ -188,7 +196,7 @@ where
         *sample = Sample::from_bytes(&buf);
     }
 
-    Ok((header, samples))
+    Ok((header, samples, sample_area % u64::from(SAMPLE_SIZE_U8)))
 }
 
 // Recording meta file header.
@@ -424,10 +432,11 @@ mod tests {
         assert_eq!(pretty_hex(&want_meta), pretty_hex(&meta));
         assert_eq!(want_mdat, mdat);
 
-        let (header, samples) = read_meta(Cursor::new(want_meta), want_meta_len)
+        let (header, samples, trailing) = read_meta(Cursor::new(want_meta), want_meta_len)
             .await
             .unwrap();
         assert_eq!(test_header, header);
+        assert_eq!(0, trailing);
 
         let want_samples = &[
             Sample {
@@ -452,6 +461,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_read_meta_file_smaller_than_header() {
+        // A file_size below the parsed header size must fail with a typed
+        // error, not underflow the sample-area subtraction.
+        let got = read_meta(Cursor::new(TEST_META), 21).await;
+        assert!(matches!(
+            got,
+            Err(ReadMetaError::FileSmallerThanHeader(21, 22))
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_read_meta_trailing_bytes() {
+        // Bytes past the last whole sample are trimmed, not an error.
+        let file_size = u64::try_from(TEST_META.len()).unwrap() + 10;
+        let (_, samples, trailing) = read_meta(Cursor::new(TEST_META), file_size)
+            .await
+            .unwrap();
+        assert_eq!(1, samples.len());
+        assert_eq!(10, trailing);
+    }
+
+    #[rustfmt::skip]
+    const TEST_META: &[u8] = &[
+        2, // Version.
+        0, 0, 0, 0, 0x3b, 0x9a, 0xca, 0, // Start time.
+        7, 0x80, // Width.
+        4, 0x38, // Height.
+        4, b'a', b'v', b'c', b'1', // Codec.
+        0, 2, // Extra data size.
+        0, 1, // Extra data.
+        //
+        // Sample 1.
+        0b1000_0000, // Flags.
+        1, 0x63, 0x45, 0x78, 0x5d, 0x8a, 0, 0, // PTS.
+        0xc4, 0x65, 0x36, 0, // DTS offset.
+        0x3b, 0x9a, 0xca, 0, // Duration.
+        0, 0, 0, 0, // Offset.
+        0, 0, 0, 2, // Size.
+    ];
+
     async fn test_meta_header_v2_round_trip() {
         let header = MetaHeader {
             version: 2,

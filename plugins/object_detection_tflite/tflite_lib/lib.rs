@@ -19,7 +19,7 @@ use tflite_sys::{
     TfLiteTensorQuantizationParams, TfLiteTensorType, c_detector_allocate, c_detector_free,
     c_detector_input_tensor, c_detector_input_tensor_count, c_detector_invoke_interpreter,
     c_detector_load_model, c_detector_output_tensor, c_detector_output_tensor_count,
-    c_free_devices, c_list_devices, c_poke_devices, c_probe_device,
+    c_free_devices, c_list_devices, c_poke_devices, c_probe_device, edgetpu_device,
 };
 use thiserror::Error;
 
@@ -71,6 +71,9 @@ pub enum NewDetectorError {
 
     #[error("unexpected number of output dims: got={0} want={1}")]
     UnexpectedNumberOfOutputDims(usize, usize),
+
+    #[error("invalid output dims: {0:?}")]
+    InvalidOutputDims([u16; 3]),
 }
 
 const ERROR_CREATE_FROM_FILE: c_int = 10000;
@@ -211,6 +214,7 @@ impl TfliteDetector {
                     let input_tensor = InputTensor::new(c_detector.0, 0);
                     let output_tensor = OutputTensor::new(c_detector.0, 0);
                     let output_dims = output_tensor.get_dims()?;
+                    validate_nolo_output_dims(output_dims)?;
                     Nolo {
                         input_quantization_params: input_tensor.quantization_params(),
                         output_quantization_params: output_tensor.quantization_params(),
@@ -573,8 +577,18 @@ fn parse_odapi_tensors_output(
     Ok(detections)
 }
 
+// Output layout is [batch=1, classes+4, items]; anything else is a
+// malformed model — checked at load so parse can trust the shape.
+fn validate_nolo_output_dims(dims: [u16; 3]) -> Result<(), NewDetectorError> {
+    if dims[0] == 1 && dims[1] >= 5 && dims[2] >= 1 {
+        Ok(())
+    } else {
+        Err(NewDetectorError::InvalidOutputDims(dims))
+    }
+}
+
 fn parse_nolo_tensor_output(data: &[f32], dims: [u16; 3]) -> Vec<Detection> {
-    assert_eq!(data.len(), usize::from(dims[1]) * usize::from(dims[2]));
+    debug_assert_eq!(data.len(), usize::from(dims[1]) * usize::from(dims[2]));
     // Number of classes plus 4.
     let num_classes4 = dims[1];
     let num_classes = num_classes4 - 4;
@@ -788,26 +802,49 @@ pub fn list_edgetpu_devices() -> Vec<EdgetpuDevice> {
     unsafe {
         let mut num_devices = 0;
         let devices_ptr = c_list_devices(&mut num_devices);
-        for device in slice::from_raw_parts(devices_ptr, num_devices) {
-            let typ = match device.type_ {
-                0 => EdgetpuDeviceType::Pci,
-                1 => EdgetpuDeviceType::Usb,
-                _ => panic!(
-                    "libedgetpu returned a unknown device type: {}",
-                    device.type_
-                ),
-            };
-
-            let path = CStr::from_ptr(device.path);
-            let path = path
-                .to_str()
-                .expect("libedgetpu returned a device path that isn't a valid string: {path:?}")
-                .to_owned();
-            devices.push(EdgetpuDevice { typ, path });
+        if !devices_ptr.is_null() {
+            for device in slice::from_raw_parts(devices_ptr, num_devices) {
+                if let Some(d) = edgetpu_device_from_raw(device) {
+                    devices.push(d);
+                }
+            }
+            c_free_devices(devices_ptr);
         }
-        c_free_devices(devices_ptr);
     }
     devices
+}
+
+// Converts one libedgetpu device entry. Malformed entries are skipped —
+// the device list must survive values the C library isn't expected to
+// produce.
+//
+// # Safety
+// `device` must be a valid entry from `c_list_devices`.
+unsafe fn edgetpu_device_from_raw(device: &edgetpu_device) -> Option<EdgetpuDevice> {
+    let typ = match device.type_ {
+        0 => EdgetpuDeviceType::Pci,
+        1 => EdgetpuDeviceType::Usb,
+        unknown => {
+            eprintln!("libedgetpu returned an unknown device type: {unknown}; skipping device");
+            return None;
+        }
+    };
+
+    if device.path.is_null() {
+        eprintln!("libedgetpu returned a device with a null path; skipping device");
+        return None;
+    }
+    let path = unsafe { CStr::from_ptr(device.path) };
+    let Ok(path) = path.to_str() else {
+        eprintln!(
+            "libedgetpu returned a device path that isn't a valid string: {path:?}; skipping device"
+        );
+        return None;
+    };
+    Some(EdgetpuDevice {
+        typ,
+        path: path.to_owned(),
+    })
 }
 
 // Sets verbosity of operating logs related to edge TPU.
@@ -1036,5 +1073,52 @@ mod tests {
     #[test_case("/sys/bus/usb/devices/1-1.2.3-1", None; "3 parts")]
     fn test_parse_device_path(input: &str, want: Option<DevicePath>) {
         assert_eq!(want, DevicePath::new(input));
+    }
+
+    #[test_case([1, 5, 1], true; "minimal")]
+    #[test_case([1, 10, 100], true; "typical")]
+    #[test_case([2, 5, 1], false; "batch gt 1 still trips the len assert")]
+    #[test_case([1, 4, 1], false; "zero classes underflows")]
+    #[test_case([1, 5, 0], false; "zero items")]
+    #[test_case([0, 5, 1], false; "zero batch")]
+    fn test_validate_nolo_output_dims(dims: [u16; 3], want_ok: bool) {
+        assert_eq!(want_ok, validate_nolo_output_dims(dims).is_ok());
+    }
+
+    #[test]
+    fn test_edgetpu_device_from_raw() {
+        use std::ffi::CString;
+
+        // Valid entries convert.
+        for (type_, want) in [(0, EdgetpuDeviceType::Pci), (1, EdgetpuDeviceType::Usb)] {
+            let path = CString::new("/dev/x").unwrap();
+            let device = edgetpu_device {
+                type_,
+                path: path.as_ptr(),
+            };
+            let got = unsafe { edgetpu_device_from_raw(&device) }.unwrap();
+            assert_eq!(want, got.typ);
+            assert_eq!("/dev/x", got.path);
+        }
+
+        // Malformed entries are skipped, not fatal.
+        let path2 = CString::new("/dev/x").unwrap();
+        let non_utf8 = CString::new([b'x', 0xff]).unwrap();
+        for device in [
+            edgetpu_device {
+                type_: 7,
+                path: path2.as_ptr(),
+            },
+            edgetpu_device {
+                type_: 0,
+                path: std::ptr::null(),
+            },
+            edgetpu_device {
+                type_: 0,
+                path: non_utf8.as_ptr(),
+            },
+        ] {
+            assert!(unsafe { edgetpu_device_from_raw(&device) }.is_none());
+        }
     }
 }

@@ -32,9 +32,10 @@
 		as="script"
 		crossorigin
 	/>
+	<script type="application/json" id="ui-data">{{ ui_data }}</script>
 	<script type="module" defer>
 		import { init } from "./assets/scripts/live.js";
-		const uiData = JSON.parse(`{{ ui_data }}`);
+		const uiData = JSON.parse(document.getElementById("ui-data").textContent);
 		window.uiData = uiData;
 		init(uiData);
 	</script>

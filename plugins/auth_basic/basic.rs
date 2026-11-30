@@ -18,6 +18,7 @@ use plugin::{
     types::{NewAuthError, NewAuthFn, Router, Templates},
 };
 use rand::{Rng, distr::Alphanumeric};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     ffi::c_char,
@@ -76,6 +77,10 @@ pub struct BasicAuth {
     // Limit parallel hashing operations to mitigate resource exhaustion attacks.
     hash_lock: Mutex<()>,
 
+    // Argon2 hash verified against when the username is unknown — every
+    // well-formed credential attempt pays the hash cost.
+    dummy_password_hash: String,
+
     logger: ArcLogger,
     rt_handle: Handle,
 }
@@ -113,6 +118,7 @@ impl BasicAuth {
         let auth = BasicAuth {
             data: Mutex::new(data),
             hash_lock: Mutex::new(()),
+            dummy_password_hash: new_dummy_password_hash(),
             logger,
             rt_handle,
         };
@@ -127,9 +133,9 @@ impl BasicAuth {
         headers: &HeaderMap<HeaderValue>,
     ) -> Option<ValidateLoginResponse> {
         let auth_header = headers.get("Authorization")?;
-        let Ok(auth_header_str) = auth_header.to_str() else {
+        if auth_header.to_str().is_err() {
             return None;
-        };
+        }
 
         let auth_header = Basic::decode(auth_header)?;
         let Ok(username) = Username::try_from(auth_header.username().to_owned()) else {
@@ -139,33 +145,56 @@ impl BasicAuth {
 
         let account = {
             let data_guard = self.data.lock().await;
-            if let Some(res) = data_guard.response_cache.get(auth_header_str) {
-                return res.clone();
+            let account = data_guard.account_by_name(&username);
+            // Cached valid responses are keyed by account, so distinct
+            // wire encodings of the same credentials share one entry;
+            // the digest check keeps a wrong password from hitting.
+            if let Some(account) = &account {
+                if let Some(cached) = data_guard.response_cache.get(&account.id) {
+                    let digest = password_digest(plain_password);
+                    if constant_time_eq(&digest, &cached.password_digest) {
+                        return Some(cached.response.clone());
+                    }
+                }
             }
-            let account = data_guard.account_by_name(&username)?;
-            if username != account.username {
-                return None;
-            }
-            // Release lock.
-            drop(data_guard);
             account
+        };
+
+        let Some(account) = account else {
+            // Verify the plaintext against a dummy hash so an unknown
+            // user pays the same cost as a known one — no
+            // username-enumeration timing oracle.
+            _ = self
+                .passwords_match(
+                    self.dummy_password_hash.clone(),
+                    plain_password.to_owned(),
+                )
+                .await;
+            log_failed_login(&self.logger, &username);
+            return None;
         };
 
         if self
             .passwords_match(account.password, plain_password.to_owned())
             .await
         {
-            let response = Some(ValidateLoginResponse {
+            let response = ValidateLoginResponse {
                 is_admin: account.is_admin,
                 stored_token: account.token,
-            });
+            };
             // Only cache valid responses.
             self.data
                 .lock()
                 .await
                 .response_cache
-                .insert(auth_header_str.to_owned(), response.clone());
-            response
+                .insert(
+                    account.id.clone(),
+                    CachedLogin {
+                        password_digest: password_digest(plain_password),
+                        response: response.clone(),
+                    },
+                );
+            Some(response)
         } else {
             log_failed_login(&self.logger, &username);
             None
@@ -174,7 +203,7 @@ impl BasicAuth {
 
     async fn passwords_match(&self, hash: String, plaintext: String) -> bool {
         // Lock hash_lock to prevent parallel password verifications.
-        let _hash_guard = self.hash_lock.lock();
+        let _hash_guard = self.hash_lock.lock().await;
 
         self.rt_handle
             .spawn_blocking(move || {
@@ -188,12 +217,30 @@ impl BasicAuth {
             .await
             .expect("join")
     }
+
+    async fn generate_password_hash(&self, plain_password: String) -> String {
+        let _hash_guard = self.hash_lock.lock().await;
+        self.rt_handle
+            .spawn_blocking(move || {
+                let salt = SaltString::generate(&mut OsRng);
+                Argon2::default()
+                    .hash_password(plain_password.as_bytes(), &salt)
+                    .expect("panic if password generation fails")
+                    .to_string()
+            })
+            .await
+            .expect("join")
+    }
 }
 
 #[derive(Clone)]
 pub struct ValidateLoginResponse {
     pub is_admin: bool,
     pub stored_token: String,
+}
+
+fn password_digest(plain_password: &str) -> [u8; 32] {
+    Sha256::digest(plain_password.as_bytes()).into()
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -251,7 +298,7 @@ impl Authenticator for BasicAuth {
             accont.id = req.id;
             accont.username = req.username;
             if let Some(new_password) = req.plain_password {
-                accont.password = generate_password_hash(&self.rt_handle, new_password).await;
+                accont.password = self.generate_password_hash(new_password).await;
             }
             accont.is_admin = req.is_admin;
             accont.token = gen_token();
@@ -265,7 +312,7 @@ impl Authenticator for BasicAuth {
             let updated_account = Account {
                 id: req.id,
                 username: req.username,
-                password: generate_password_hash(&self.rt_handle, new_password).await,
+                password: self.generate_password_hash(new_password).await,
                 is_admin: req.is_admin,
                 token: gen_token(),
             };
@@ -296,10 +343,18 @@ impl Authenticator for BasicAuth {
     }
 }
 
+struct CachedLogin {
+    // Sha256 of the plaintext password this response was minted for.
+    password_digest: [u8; 32],
+    response: ValidateLoginResponse,
+}
+
 struct BasicAuthData {
     path: PathBuf, // Path to `accounts.json`.
     accounts: HashMap<AccountId, Account>,
-    response_cache: HashMap<String, Option<ValidateLoginResponse>>,
+    // Valid logins, keyed by account — a wrong password must still
+    // miss, so each entry stores the digest of the accepted plaintext.
+    response_cache: HashMap<AccountId, CachedLogin>,
     rt_handle: Handle,
 }
 
@@ -336,17 +391,14 @@ impl BasicAuthData {
     }
 }
 
-async fn generate_password_hash(rt_handle: &Handle, plain_password: String) -> String {
-    rt_handle
-        .spawn_blocking(move || {
-            let salt = SaltString::generate(&mut OsRng);
-            Argon2::default()
-                .hash_password(plain_password.as_bytes(), &salt)
-                .expect("panic if password generation fails")
-                .to_string()
-        })
-        .await
-        .expect("join")
+// One-shot argon2 hash used for unknown-user verifications. Fresh salt
+// each boot; the value is fixed for the process lifetime.
+fn new_dummy_password_hash() -> String {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(b"dummy-password", &salt)
+        .expect("panic if password generation fails")
+        .to_string()
 }
 
 // Generates a CSRF-token.
@@ -479,6 +531,7 @@ mod tests {
         let auth = BasicAuth {
             data: Mutex::new(data),
             hash_lock: Mutex::new(()),
+            dummy_password_hash: PASS1.to_owned(),
             logger: DummyLogger::new(),
             rt_handle: tokio::runtime::Handle::current(),
         };
@@ -531,6 +584,49 @@ mod tests {
             assert_eq!(is_admin, valid_login.is_admin);
             assert_eq!(token_valid, valid_login.token_valid);
         }
+    }
+
+    #[tokio::test]
+    async fn test_validate_login_unknown_user_pays_hash_cost() {
+        let (_tmp, auth) = new_test_auth();
+        let auth = std::sync::Arc::new(auth);
+
+        let auth_header = headers::Authorization::basic("nil", "pass");
+        let mut headers = HeaderMap::new();
+        headers.insert("Authorization", auth_header.0.encode());
+
+        // Hold hash_lock: if validate_login reaches the argon2 path it
+        // blocks here; an early None on the unknown user would not.
+        let guard = auth.hash_lock.lock().await;
+        let auth2 = std::sync::Arc::clone(&auth);
+        let task = tokio::spawn(async move { auth2.validate_login(&headers).await });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!task.is_finished());
+        drop(guard);
+        assert!(task.await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_response_cache_keyed_by_account() {
+        let (_tmp, auth) = new_test_auth();
+
+        fn login_headers(u: &str, p: &str) -> HeaderMap {
+            let mut headers = HeaderMap::new();
+            headers.insert("Authorization", headers::Authorization::basic(u, p).0.encode());
+            headers
+        }
+
+        // Repeated valid logins for one account collapse to a single entry.
+        for _ in 0..3 {
+            assert!(auth.validate_login(&login_headers("user", "pass2")).await.is_some());
+        }
+        assert_eq!(1, auth.data.lock().await.response_cache.len());
+
+        // A second account adds one more; failures grow nothing.
+        assert!(auth.validate_login(&login_headers("admin", "pass1")).await.is_some());
+        assert!(auth.validate_login(&login_headers("admin", "wrong")).await.is_none());
+        assert!(auth.validate_login(&login_headers("nil", "x")).await.is_none());
+        assert_eq!(2, auth.data.lock().await.response_cache.len());
     }
 
     #[tokio::test]

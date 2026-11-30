@@ -10,6 +10,7 @@ import {
 	relativePathname,
 	sleep,
 	htmlToElem,
+	escapeHtml,
 } from "./libs/common.js";
 import { fromUTC2 } from "./libs/time.js";
 import { newForm, fieldTemplate } from "./components/form.js";
@@ -489,7 +490,7 @@ function newMultiSelect(label, values, initial) {
 		const elem = htmlToElem(
 			/* HTML */ `
 				<div
-					class="item-${id} flex items-center"
+					class="item-${escapeHtml(id)} flex items-center"
 					style="min-width: 1px; font-size: calc(var(--scale) * 2.3rem)"
 				></div>
 			`,
@@ -522,7 +523,7 @@ function newMultiSelect(label, values, initial) {
 					<span
 						class="ml-1 text-color"
 						style="font-size: calc(var(--scale) * 1.2rem);"
-						>${name}</span
+						>${escapeHtml(name)}</span
 					>
 				`),
 			],
@@ -628,7 +629,7 @@ function newMonitorPicker(monitors, newModalSelect2 = newModalSelect) {
 
 	let options = "<option></option>";
 	for (const name of monitorNames) {
-		options += `\n<option>${name}</option>`;
+		options += `\n<option>${escapeHtml(name)}</option>`;
 	}
 
 	const inputID = uniqueID();

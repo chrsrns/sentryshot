@@ -1122,6 +1122,12 @@ enum EncodeEntryError {
 
     #[error("add")]
     Add,
+
+    #[error("source too long: {0}")]
+    OversizedSource(usize),
+
+    #[error("monitor id too long: {0}")]
+    OversizedMonitorId(usize),
 }
 
 async fn encode_entry<T: AsyncWrite + Unpin, T2: AsyncWrite + Unpin>(
@@ -1140,6 +1146,16 @@ async fn encode_entry<T: AsyncWrite + Unpin, T2: AsyncWrite + Unpin>(
             0
         }
     };
+
+    // Fail before any write: a clamped pad would silently misalign the
+    // record's following fields. Unreachable through validated newtypes;
+    // this guards future callers that bypass them.
+    if src_length > LOG_SOURCE_MAX_LENGTH {
+        return Err(OversizedSource(src_length));
+    }
+    if id_length > MONITOR_ID_MAX_LENGTH {
+        return Err(OversizedMonitorId(id_length));
+    }
 
     // Write message and newline.
     msg_buf.write_all(entry.message.as_bytes()).await?;
@@ -1266,6 +1282,7 @@ mod tests {
     use super::*;
     use common::LogMessage;
     use pretty_assertions::assert_eq;
+    use std::borrow::Cow;
     use std::io::Cursor;
     use tempfile::tempdir;
     use test_case::test_case;
@@ -1871,6 +1888,42 @@ mod tests {
             test_entry().message.len() + 1,
             usize::try_from(msg_pos).unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn test_encode_entry_oversized_source() {
+        // Oversized newtype values must fail with a typed error before
+        // any write — a clamped pad would silently misalign the record.
+        // `repr(transparent)` single-field newtypes; test-only bypass of
+        // the length caps.
+        let oversized_source: LogSource =
+            unsafe { std::mem::transmute(Cow::Borrowed("abcdefghi")) };
+        let oversized_id: MonitorId = unsafe {
+            std::mem::transmute(String::from("a".repeat(25)))
+        };
+
+        for entry in [
+            LogEntryWithTime {
+                source: oversized_source,
+                ..test_entry()
+            },
+            LogEntryWithTime {
+                monitor_id: Some(oversized_id),
+                ..test_entry()
+            },
+        ] {
+            let mut data_buf = Vec::new();
+            let mut msg_buf = Cursor::new(Vec::new());
+            let mut msg_pos = 0;
+            let got = encode_entry(&mut data_buf, &mut msg_buf, &entry, &mut msg_pos).await;
+            assert!(matches!(
+                got,
+                Err(EncodeEntryError::OversizedSource(_))
+                    | Err(EncodeEntryError::OversizedMonitorId(_))
+            ));
+            assert!(data_buf.is_empty());
+            assert!(msg_buf.into_inner().is_empty());
+        }
     }
 
     #[tokio::test]

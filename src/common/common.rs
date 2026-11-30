@@ -274,6 +274,7 @@ macro_rules! impl_deserialize_try_from_and_display {
 
 pub const MONITOR_ID_MAX_LENGTH: usize = 24;
 
+#[repr(transparent)]
 #[derive(Clone, Debug, Hash, PartialEq, Eq, Serialize)]
 pub struct MonitorId(String);
 impl_deserialize_try_from_and_display!(MonitorId);
@@ -398,7 +399,7 @@ impl TryFrom<String> for LogSource {
         if !s.chars().all(char::is_alphanumeric) {
             return Err(InvalidChars(s));
         }
-        if s.len() > MONITOR_ID_MAX_LENGTH {
+        if s.len() > LOG_SOURCE_MAX_LENGTH {
             return Err(TooLong);
         }
         Ok(Self(Cow::Owned(s)))
@@ -416,7 +417,7 @@ impl TryFrom<&'static str> for LogSource {
         if !s.chars().all(char::is_alphanumeric) {
             return Err(InvalidChars(s.to_owned()));
         }
-        if s.len() > MONITOR_ID_MAX_LENGTH {
+        if s.len() > LOG_SOURCE_MAX_LENGTH {
             return Err(TooLong);
         }
         Ok(Self(Cow::Borrowed(s)))
@@ -982,7 +983,7 @@ mod tests {
     fn test_parse_log_source() {
         LogSource::try_from("abc".to_owned()).unwrap();
         LogSource::try_from("123".to_owned()).unwrap();
-        LogSource::try_from("a".repeat(24)).unwrap();
+        LogSource::try_from("a".repeat(8)).unwrap();
 
         assert!(matches!(
             LogSource::try_from(String::new()).unwrap_err(),
@@ -991,6 +992,14 @@ mod tests {
         assert!(matches!(
             LogSource::try_from("a-b".to_owned()).unwrap_err(),
             ParseLogSourceError::InvalidChars(..)
+        ));
+        assert!(matches!(
+            LogSource::try_from("a".repeat(9)).unwrap_err(),
+            ParseLogSourceError::TooLong
+        ));
+        assert!(matches!(
+            LogSource::try_from("a".repeat(24)).unwrap_err(),
+            ParseLogSourceError::TooLong
         ));
         assert!(matches!(
             LogSource::try_from("a".repeat(25)).unwrap_err(),
@@ -1006,6 +1015,10 @@ mod tests {
         assert!(matches!(
             LogSource::try_from("a-b").unwrap_err(),
             ParseLogSourceError::InvalidChars(..)
+        ));
+        assert!(matches!(
+            LogSource::try_from("aaaaaaaaa").unwrap_err(),
+            ParseLogSourceError::TooLong
         ));
     }
 

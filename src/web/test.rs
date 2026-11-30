@@ -2,7 +2,7 @@
 
 #![allow(clippy::unwrap_used)]
 
-use crate::serve_mp4_content;
+use crate::{escape_ui_data_json, serve_mp4_content};
 use axum::body::to_bytes;
 use http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 
@@ -295,5 +295,20 @@ async fn test_serve_mp4_range_whitespace() {
     assert_eq!(
         &file[2..5],
         to_bytes(response.into_body(), usize::MAX).await.unwrap()
+    );
+}
+
+// A `</script>` inside a ui_data string value is emitted as `<`,
+// so the raw-text tag can never be closed early — and the value still
+// parses back to the original.
+#[test]
+fn test_escape_ui_data_json() {
+    let payload = serde_json::json!({"x": "a</script><img src=x>"}).to_string();
+    let escaped = escape_ui_data_json(&payload);
+    assert!(!escaped.contains("</script>"));
+    assert!(escaped.contains("\\u003c/script>"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&escaped).unwrap(),
+        serde_json::from_str::<serde_json::Value>(&payload).unwrap()
     );
 }

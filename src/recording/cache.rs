@@ -92,6 +92,7 @@ mod tests {
             buf: Vec::new(),
             mdat_size: 0,
             last_modified: UNIX_EPOCH,
+            trailing_bytes: 0,
         })
     }
 
@@ -117,6 +118,7 @@ mod tests {
             buf: Vec::new(),
             mdat_size: 9999,
             last_modified: UNIX_EPOCH,
+            trailing_bytes: 0,
         });
         cache.add((PathBuf::from("E"), 0), e.clone());
         assert!(cache.get((Path::new("C"), 0)).is_none());

@@ -167,6 +167,15 @@ impl DetectorManager {
         .await
     }
 
+    // A manager with zero detectors — plugin loads but detection is
+    // disabled.
+    pub(crate) fn empty() -> Self {
+        Self {
+            detectors: HashMap::new(),
+            configs: HashMap::new(),
+        }
+    }
+
     pub(crate) fn detectors(&self) -> &DetectorConfigs {
         &self.configs
     }

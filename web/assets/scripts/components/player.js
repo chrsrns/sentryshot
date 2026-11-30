@@ -3,7 +3,13 @@
 // @ts-check
 
 import { fromUTC, NS_MILLISECOND } from "../libs/time.js";
-import { uniqueID, fetchDelete, denormalize, htmlToElem } from "../libs/common.js";
+import {
+	uniqueID,
+	fetchDelete,
+	denormalize,
+	htmlToElem,
+	escapeHtml,
+} from "../libs/common.js";
 
 /**
  * @typedef {Object} RecordingData
@@ -101,7 +107,7 @@ function newPlayer(data, isAdmin, token, onVideoLoad) {
 		const elems = [
 			$date,
 			$time,
-			htmlToElem(`<span class="text-color pl-1 pr-2 bg-color0">${d.name}</span>`),
+			htmlToElem(`<span class="text-color pl-1 pr-2 bg-color0">${escapeHtml(d.name)}</span>`),
 		];
 		return { elems, $date, $time };
 	};
@@ -590,7 +596,7 @@ function newDetectionRenderer(startTimeMs, events) {
 				font-size="5"
 				style="fill-opacity: 1; fill: var(--color-red); stroke-opacity: 0;"
 			>
-				${label} ${Math.round(score)}%
+				${escapeHtml(label)} ${Math.round(score)}%
 			</text>
 			<rect x="${x}" width="${width}" y="${y}" height="${height}" />
 		`;
