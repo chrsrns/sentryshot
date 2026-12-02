@@ -364,6 +364,17 @@ function init(uiData) {
 		uiData.flags.weekStartSunday,
 		minTime,
 	);
+	// The picker ships its own Apply/Reset pair; the modal auto-commits
+	// the picked time on Start instead.
+	mpDatePicker.testing.$apply.style.display = "none";
+	mpDatePicker.testing.$reset.style.display = "none";
+	let mpDateTouched = false;
+	for (const eventName of ["click", "change", "input"]) {
+		mpDatePicker.elems[0].addEventListener(eventName, () => {
+			mpDateTouched = true;
+		});
+	}
+
 	const $mpDurationList = htmlToElem(
 		`<div class="js-mp-durations flex px-2" style="flex-wrap: wrap;"></div>`,
 	);
@@ -439,6 +450,9 @@ function init(uiData) {
 	};
 
 	$mpStart.addEventListener("click", () => {
+		if (mpDateTouched) {
+			mpDatePicker.apply();
+		}
 		const ids = [];
 		for (const $box of $mpMonitorList.querySelectorAll(".js-mp-monitor")) {
 			// @ts-ignore

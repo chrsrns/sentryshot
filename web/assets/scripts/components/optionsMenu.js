@@ -634,6 +634,7 @@ function newDatePicker(timeZone, content, weekStartSunday, minTime) {
 	return {
 		elems: [elems.elem],
 		testing: elems,
+		apply,
 	};
 }
 
