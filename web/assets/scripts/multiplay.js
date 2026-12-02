@@ -709,7 +709,9 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		/>
 	`);
 	const $time = htmlToElem(`<span class="js-multiplay-time px-1 text-color"></span>`);
-	const $strips = htmlToElem(`<div class="js-multiplay-strips"></div>`);
+	const $strips = htmlToElem(
+		`<div class="js-multiplay-strips w-full px-1" style="padding-top: 2px;"></div>`,
+	);
 	elem.append(
 		htmlToElem(
 			/* HTML */ `
@@ -753,12 +755,20 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		/** @type {Element[]} */
 		const rows = [];
 		for (const tile of tiles) {
+			const $label = htmlToElem(
+				`<span class="text-color px-1" style="font-size: calc(var(--scale) * 1.2rem); white-space: nowrap;"></span>`,
+			);
+			$label.textContent = monitorNameByID(tile.monitorId);
 			const $track = htmlToElem(/* HTML */ `
 				<div
 					class="relative w-full"
-					style="height: 4px; background: var(--color3);"
+					style="height: 8px; background: var(--color3);"
 				></div>
 			`);
+			const $row = htmlToElem(`<div class="flex items-center w-full"></div>`, [
+				$label,
+				$track,
+			]);
 			if (tile.coverage !== undefined && !tile.coverage.unknown) {
 				for (const span of tile.coverage.finalized) {
 					$track.append(
@@ -813,7 +823,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 					),
 				);
 			}
-			rows.push($track);
+			rows.push($row);
 		}
 		$strips.replaceChildren(...rows);
 	};
