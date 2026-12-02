@@ -5,6 +5,7 @@
 <head>
 	{% include "meta" %}
 	<link rel="preload" href="assets/scripts/recordings.js" as="script" crossorigin />
+	<link rel="preload" href="assets/scripts/multiplay.js" as="script" crossorigin />
 	<link rel="preload" href="assets/scripts/libs/common.js" as="script" crossorigin />
 	<link rel="preload" href="assets/scripts/libs/time.js" as="script" crossorigin />
 	<link

@@ -659,6 +659,8 @@
 					<input class="js-monitors" type="text" value="" />
 					<span>&amp;include-data=</span>
 					<input class="js-include-data" style="width: 3.5rem" type="text" value="true" />
+					<span>&amp;end=</span>
+					<input class="js-end" style="width: 11rem" type="text" value="" />
 					<button
 						onclick='
 				(async () => {
@@ -668,8 +670,9 @@
 					const reverse = element.querySelector(".js-reverse").value;
 					const monitors = element.querySelector(".js-monitors").value;
 					const includeData = element.querySelector(".js-include-data").value;
+					const end = element.querySelector(".js-end").value;
 					const now = performance.now()
-					const res = await fetch(`api/recording/query?recording-id=${recId}&limit=${limit}&reverse=${reverse}&monitors=${monitors}&include-data=${includeData}`);
+					const res = await fetch(`api/recording/query?recording-id=${recId}&limit=${limit}&reverse=${reverse}&monitors=${monitors}&include-data=${includeData}&end=${end}`);
 					const elapsed = performance.now() - now;
 					const $pre = element.querySelector("pre");
 					$pre.innerHTML = await formatJsonResponse(res, elapsed);

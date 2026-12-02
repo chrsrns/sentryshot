@@ -9,6 +9,8 @@ import {
 	computeWindowEnd,
 	newMultiPlay,
 } from "./multiplay.js";
+import { getHashParam } from "./libs/common.js";
+import { init } from "./recordings.js";
 
 const NS_SECOND = 1000000000;
 const NS_MILLISECOND = 1000000;
@@ -827,5 +829,122 @@ describe("events", () => {
 		jest.advanceTimersByTime(8000);
 		const svg = t.elem.querySelector(".js-detections");
 		expect(svg.innerHTML).toBe("");
+	});
+});
+
+describe("recordings multiplay mode", () => {
+	/** @type {import("./libs/common.js").UiData} */
+	const uiData = {
+		tz: "utc",
+		csrfToken: "csrf",
+		isAdmin: false,
+		flags: { weekStartSunday: false, streamer: "hls" },
+		monitorGroups: {},
+		monitorsInfo: {
+			a: { id: "a", name: "Cam A", enable: true, hasSubStream: false },
+			b: { id: "b", name: "Cam B", enable: true, hasSubStream: false },
+		},
+		logSources: [],
+		currentPage: "recordings",
+	};
+
+	const setupDom = () => {
+		document.body.innerHTML = /* HTML */ `
+			<button id="topbar-options-btn"></button>
+			<div id="options-menu"></div>
+			<div id="js-content-grid-wrapper">
+				<div id="js-content-grid"></div>
+			</div>
+		`;
+	};
+
+	const hashWindow = "#monitors=a&mp-start=1577839800000000000&mp-span=3600000000000";
+
+	/** @returns {HTMLButtonElement} */
+	const filmBtn = () => {
+		// @ts-ignore
+		return document.querySelector(
+			'#options-menu img[src="assets/icons/feather/film.svg"]',
+		).parentElement;
+	};
+
+	test("restores session from hash params and hides the grid", async () => {
+		setupDom();
+		window.location.hash = hashWindow;
+		mockFetchSeq([
+			{ body: {} }, // grid recording query.
+			{ status: 404, body: "not found" }, // vod probe.
+			{ body: [] }, // coverage backwards probe.
+			{ body: [] }, // coverage forward scan.
+		]);
+		init(uiData);
+		await flush();
+
+		expect(document.querySelector(".multiplay")).not.toBeNull();
+		expect(document.getElementById("js-content-grid").style.display).toBe("none");
+		expect(getHashParam("mp-start")).toBe("1577839800000000000");
+		expect(getHashParam("mp-span")).toBe("3600000000000");
+	});
+
+	test("toggle exits session, restores the grid, clears the hash", async () => {
+		setupDom();
+		window.location.hash = hashWindow;
+		mockFetchSeq([
+			{ body: {} },
+			{ status: 404, body: "x" },
+			{ body: [] },
+			{ body: [] },
+		]);
+		init(uiData);
+		await flush();
+
+		filmBtn().click();
+		await flush();
+
+		expect(document.querySelector(".multiplay")).toBeNull();
+		expect(document.getElementById("js-content-grid").style.display).toBe("");
+		expect(getHashParam("mp-start")).toBe("");
+		expect(getHashParam("mp-span")).toBe("");
+	});
+
+	test("empty monitor entries filtered", async () => {
+		setupDom();
+		window.location.hash =
+			"#monitors=a,,&mp-start=1577839800000000000&mp-span=3600000000000";
+		mockFetchSeq([
+			{ body: {} },
+			{ status: 404, body: "x" },
+			{ body: [] },
+			{ body: [] },
+		]);
+		init(uiData);
+		await flush();
+
+		expect(document.querySelectorAll(".multiplay-grid > *")).toHaveLength(1);
+	});
+
+	test("toggle opens duration modal, selection starts session", async () => {
+		setupDom();
+		window.location.hash = "#monitors=a";
+		mockFetchSeq([
+			{ body: {} }, // grid query.
+			{ status: 404, body: "x" }, // vod probe.
+			{ body: [] }, // coverage backwards.
+			{ body: [] }, // coverage forward.
+		]);
+		init(uiData);
+		await flush();
+		expect(document.querySelector(".multiplay")).toBeNull();
+
+		filmBtn().click();
+		await flush();
+		const option = document.querySelector(".modal-open .js-option");
+		expect(option).not.toBeNull();
+		option.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		await flush();
+
+		expect(document.querySelector(".multiplay")).not.toBeNull();
+		expect(getHashParam("mp-span")).toBe("600000000000");
+		expect(Number(getHashParam("mp-start"))).toBeGreaterThan(0);
 	});
 });

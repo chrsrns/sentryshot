@@ -37,7 +37,6 @@ pub struct RecDbQuery {
     #[serde(rename = "recording-id")]
     pub recording_id: RecordingId,
 
-    // This is not part of the public API.
     #[serde(default)]
     pub end: Option<RecordingId>,
 

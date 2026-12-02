@@ -5,12 +5,19 @@
 import {
 	newMonitorNameByID,
 	getHashParam,
+	setHashParam,
 	removeEmptyValues,
 	relativePathname,
 } from "./libs/common.js";
 import { NS_MILLISECOND, newTime } from "./libs/time.js";
 import { newPlayer } from "./components/player.js";
-import { newOptionsMenu, newOptionsBtn } from "./components/optionsMenu.js";
+import {
+	newOptionsMenu,
+	newOptionsBtn,
+	newOptionsMenuBtn,
+} from "./components/optionsMenu.js";
+import { newModalSelect } from "./components/modal.js";
+import { newMultiPlay, computeWindowEnd } from "./multiplay.js";
 
 /**
  * @typedef {import("./components/player.js").Player} Player
@@ -283,8 +290,94 @@ function init(uiData) {
 		minTime = newTime(uiData.timeOfOldestRecording / NS_MILLISECOND, uiData.tz);
 	}
 
+	// Multiplay mode.
+	/** @typedef {{elem: Element, reset: () => void, exitFullscreen: () => void}} MultiPlaySession */
+	/** @type {MultiPlaySession|undefined} */
+	let session;
+	/** @type {UnixNano|undefined} */
+	let mpStart;
+	const mpSpanNames = {
+		"10 minutes": 10 * 60 * 1000 * NS_MILLISECOND,
+		"30 minutes": 30 * 60 * 1000 * NS_MILLISECOND,
+		"1 hour": 60 * 60 * 1000 * NS_MILLISECOND,
+		"6 hours": 6 * 60 * 60 * 1000 * NS_MILLISECOND,
+		"12 hours": 12 * 60 * 60 * 1000 * NS_MILLISECOND,
+	};
+	let mpSpan = mpSpanNames["1 hour"];
+
+	const exitMultiplay = () => {
+		if (session === undefined) {
+			return;
+		}
+		session.reset();
+		session.elem.remove();
+		session = undefined;
+		$grid.style.display = "";
+		setHashParam("mp-start", "");
+		setHashParam("mp-span", "");
+	};
+
+	const enterMultiplay = () => {
+		if (session !== undefined) {
+			return;
+		}
+		const monitors = getHashParam("monitors")
+			.split(",")
+			.filter((m) => m !== "");
+		const now = Date.now() * NS_MILLISECOND;
+		const start = mpStart === undefined ? now - mpSpan : mpStart;
+		const end = computeWindowEnd(start, mpSpan, now);
+		const s =
+			end === undefined ? undefined : newMultiPlay(uiData, monitors, start, end);
+		if (s === undefined) {
+			console.warn("multiplay: select 1-4 monitors and a valid window");
+			return;
+		}
+		session = s;
+		viewer.exitFullscreen();
+		$grid.style.display = "none";
+		$grid.parentElement.append(session.elem);
+		setHashParam("mp-start", String(Math.trunc(start)));
+		setHashParam("mp-span", String(mpSpan));
+	};
+
+	const mpDurationModal = newModalSelect(
+		"Duration",
+		Object.keys(mpSpanNames),
+		(name) => {
+			const span = mpSpanNames[name];
+			if (span !== undefined) {
+				mpSpan = span;
+				enterMultiplay();
+			}
+		},
+		document.body,
+	);
+
+	const mpToggle = () => {
+		if (session === undefined) {
+			mpDurationModal.open();
+		} else {
+			exitMultiplay();
+		}
+	};
+
+	const mpDateContent = {
+		/** @param {UnixNano} date */
+		setDate(date) {
+			mpStart = date;
+		},
+	};
+
 	/** @type {Element[]} */
 	let buttons = [
+		newOptionsMenuBtn(mpToggle, "assets/icons/feather/film.svg"),
+		...newOptionsBtn.date(
+			uiData.tz,
+			mpDateContent,
+			uiData.flags.weekStartSunday,
+			minTime,
+		).elems,
 		...newOptionsBtn.gridSize(viewer),
 		...newOptionsBtn.date(uiData.tz, viewer, uiData.flags.weekStartSunday, minTime)
 			.elems,
@@ -297,7 +390,19 @@ function init(uiData) {
 	}
 	const optionsMenu = newOptionsMenu(buttons);
 	document.getElementById("options-menu").replaceChildren(...optionsMenu.elems);
+
 	viewer.reset();
+
+	// Restore a multiplay session from shareable hash params.
+	const mpStartHash = Number(getHashParam("mp-start"));
+	if (mpStartHash > 0) {
+		mpStart = mpStartHash;
+		const span = Number(getHashParam("mp-span"));
+		if (span > 0) {
+			mpSpan = span;
+		}
+		enterMultiplay();
+	}
 
 	window.addEventListener("resize", viewer.lazyLoadRecordings);
 	// Lazy-load on rotation too — no resize event fires.
@@ -309,6 +414,9 @@ function init(uiData) {
 	window.addEventListener("keydown", (e) => {
 		if (e.key === "Escape") {
 			viewer.exitFullscreen();
+			if (session !== undefined) {
+				session.exitFullscreen();
+			}
 		}
 	});
 }

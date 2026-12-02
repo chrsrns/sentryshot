@@ -303,3 +303,28 @@ Response `200`:
 - `400` on invalid `host`, `500` on internal failure. Error bodies are static strings; camera credentials are request-scoped and never persisted by the scan itself.
 
 
+
+## Recordings
+
+### GET /api/recording/query?recording-id=<ID>&limit=<N>&reverse=<BOOL>&monitors=<IDS>&include-data=<BOOL>&end=<ID>
+
+##### Auth: user
+
+Paginates the recording catalog. `recording-id` is an exclusive cursor;
+`reverse=false` walks newest-to-older, `reverse=true` oldest-to-newer.
+`monitors` is a comma-separated monitor-id allowlist (empty = all).
+`end` optionally bounds the listing at that recording id. Response is a
+JSON array of recording entries ordered by id; `include-data=true` adds
+per-recording `data` (`start`, `end`, `events`).
+
+### GET /vod/vod.mp4?monitor-id=<ID>&start=<NS>&end=<NS>&cache-id=<ID>
+
+##### Auth: user
+
+Virtual mp4 stitching a single monitor's finalized recordings over the
+nanosecond epoch window `[start, end]` (max span 12 hours). Gaps are
+padded so the stream's media timeline matches wall-clock offsets —
+`t=start` is sample zero. `404` when no finalized recording overlaps the
+window; `400` on bad parameters; `500` when contributing recordings have
+mismatched codec parameters. Used by the recordings page's multiplay
+mode to keep per-camera tiles in lockstep.
