@@ -336,16 +336,16 @@ fn filter_dirs<T: Ord>(
         }
         (dirs, true)
     } else {
-        // Inexact match.
+        // Inexact match. The list is consumed via `pop()` (back to front):
+        // backwards queries walk ascending lists and keep dirs < target;
+        // forwards queries walk descending lists and keep dirs > target.
         let index = if reverse {
-            dirs.iter().position(|dir| dir.0 > *target)
+            dirs.iter().position(|dir| dir.0 <= *target)
         } else {
-            dirs.iter().position(|dir| dir.0 < *target)
+            dirs.iter().position(|dir| dir.0 >= *target)
         };
         if let Some(index) = index {
-            dirs = dirs.split_off(index);
-        } else {
-            dirs.clear();
+            dirs.truncate(index);
         }
         (dirs, false)
     }
@@ -752,6 +752,59 @@ mod tests {
             }
         };
         assert_eq!(r_id("2024-05-30_01-01-11_m1"), rec[0].assert_finalized().id);
+    }
+
+    // Inexact anchors must keep only the correct side of the dir list:
+    // backwards (reverse:false) keeps dirs older than the anchor,
+    // forwards (reverse:true) keeps dirs newer than the anchor.
+    fn inexact_fs() -> DynFs {
+        Box::new(MapFs(
+            [
+                map_fs_item("2000/01/05/m1/2000-01-05_01-01-11_m1"),
+                map_fs_item("2000/01/20/m1/2000-01-20_01-01-11_m1"),
+                map_fs_item("2000/03/01/m1/2000-03-01_01-01-11_m1"),
+                map_fs_item("2002/01/01/m1/2002-01-01_01-01-11_m1"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ))
+    }
+
+    async fn first_rec_id(fs: DynFs, anchor: &str, reverse: bool) -> Option<String> {
+        let query = RecDbQuery {
+            recording_id: r_id(anchor),
+            end: None,
+            limit: NonZeroUsize::new(1).unwrap(),
+            reverse,
+            monitors: Vec::new(),
+            include_data: false,
+        };
+        let rec = Crawler::new(fs)
+            .recordings_by_query(query, HashMap::new())
+            .await
+            .unwrap();
+        rec.first().map(|r| match r {
+            RecordingResponse::Finalized(v) => v.id.as_str().to_owned(),
+            RecordingResponse::Active(v) => v.id.as_str().to_owned(),
+            RecordingResponse::Incomplete(v) => v.id.as_str().to_owned(),
+        })
+    }
+
+    #[test_case("2000-01-15_00-00-00_m1", false, Some("2000-01-05_01-01-11_m1"); "backwards missing day")]
+    #[test_case("2000-01-15_00-00-00_m1", true,  Some("2000-01-20_01-01-11_m1"); "forwards missing day")]
+    #[test_case("2000-02-15_00-00-00_m1", false, Some("2000-01-20_01-01-11_m1"); "backwards missing month")]
+    #[test_case("2000-02-15_00-00-00_m1", true,  Some("2000-03-01_01-01-11_m1"); "forwards missing month")]
+    #[test_case("2001-06-15_00-00-00_m1", false, Some("2000-03-01_01-01-11_m1"); "backwards missing year")]
+    #[test_case("2001-06-15_00-00-00_m1", true,  Some("2002-01-01_01-01-11_m1"); "forwards missing year")]
+    #[test_case("1999-06-15_00-00-00_m1", false, None;                     "backwards all above")]
+    #[test_case("1999-06-15_00-00-00_m1", true,  Some("2000-01-05_01-01-11_m1"); "forwards all above")]
+    #[test_case("2003-06-15_00-00-00_m1", false, Some("2002-01-01_01-01-11_m1"); "backwards all below")]
+    #[test_case("2003-06-15_00-00-00_m1", true,  None;                     "forwards all below")]
+    #[tokio::test]
+    async fn test_inexact_anchor_dir_side(anchor: &str, reverse: bool, want: Option<&str>) {
+        let got = first_rec_id(inexact_fs(), anchor, reverse).await;
+        assert_eq!(want.map(str::to_owned), got);
     }
 
     #[tokio::test]
