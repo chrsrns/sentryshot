@@ -107,7 +107,11 @@ function newPlayer(data, isAdmin, token, onVideoLoad) {
 		const elems = [
 			$date,
 			$time,
-			htmlToElem(`<span class="text-color pl-1 pr-2 bg-color0">${escapeHtml(d.name)}</span>`),
+			htmlToElem(
+				`<span class="text-color pl-1 pr-2 bg-color0">${escapeHtml(
+					d.name,
+				)}</span>`,
+			),
 		];
 		return { elems, $date, $time };
 	};
@@ -506,7 +510,7 @@ function newPlayer(data, isAdmin, token, onVideoLoad) {
 }
 
 /**
- * @param {RecordingData} data
+ * @param {{start: number, end: number, events: ?Event[]}} data
  * @returns {Element[]}
  */
 function renderEvents(data) {
@@ -656,4 +660,4 @@ function pad(n) {
 	return String(n < 10 ? `0${n}` : n);
 }
 
-export { newPlayer, newDetectionRenderer };
+export { newPlayer, newDetectionRenderer, renderEvents };

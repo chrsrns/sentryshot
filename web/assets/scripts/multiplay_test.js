@@ -702,3 +702,130 @@ describe("master clock", () => {
 		expect(s.testing.masterT).toBeCloseTo(12, 1);
 	});
 });
+
+describe("events", () => {
+	beforeEach(() => {
+		jest.useFakeTimers();
+	});
+	afterEach(() => {
+		jest.useRealTimers();
+	});
+
+	const uiData = /** @type {any} */ ({
+		csrfToken: "",
+		isAdmin: false,
+		monitorsInfo: {},
+		tz: "utc",
+	});
+
+	const finalizedWithEvents = (events) => {
+		return [
+			{
+				body: [
+					{
+						id: "x",
+						state: "finalized",
+						data: {
+							start: windowStart,
+							end: windowStart + 10 * NS_SECOND,
+							events,
+						},
+					},
+				],
+			},
+			{ body: [] },
+		];
+	};
+
+	test("event markers land on the coverage strip", async () => {
+		mockFetchSeq(
+			finalizedWithEvents([
+				{
+					time: windowStart + 5 * NS_SECOND,
+					duration: NS_SECOND,
+					detections: [],
+				},
+			]),
+		);
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () => Promise.resolve();
+		document.body.innerHTML = "<div></div>";
+		const s = newMultiPlay(uiData, ["m1"], windowStart, windowEnd);
+		await flush();
+		const track = s.elem.querySelector(".js-multiplay-strips .relative");
+		expect(track.querySelector("svg rect")).not.toBeNull();
+	});
+
+	test("detection rects render at masterT inside event window", async () => {
+		mockFetchSeq(
+			finalizedWithEvents([
+				{
+					time: windowStart + 2 * NS_SECOND,
+					duration: 5 * NS_SECOND,
+					detections: [
+						{
+							label: "person",
+							score: 90,
+							region: {
+								rectangle: {
+									x: 500000,
+									y: 500000,
+									width: 200000,
+									height: 200000,
+								},
+							},
+						},
+					],
+				},
+			]),
+		);
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () => Promise.resolve();
+		document.body.innerHTML = "<div></div>";
+		const s = newMultiPlay(uiData, ["m1"], windowStart, windowEnd);
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		// masterT = 3s — inside the [2s, 7s) event window.
+		jest.advanceTimersByTime(3000);
+		const svg = t.elem.querySelector(".js-detections");
+		expect(svg.innerHTML).toContain("<rect");
+		expect(svg.innerHTML).toContain("person");
+	});
+
+	test("no rects outside event window", async () => {
+		mockFetchSeq(
+			finalizedWithEvents([
+				{
+					time: windowStart + 2 * NS_SECOND,
+					duration: 5 * NS_SECOND,
+					detections: [
+						{
+							label: "person",
+							score: 90,
+							region: {
+								rectangle: {
+									x: 500000,
+									y: 500000,
+									width: 200000,
+									height: 200000,
+								},
+							},
+						},
+					],
+				},
+			]),
+		);
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () => Promise.resolve();
+		document.body.innerHTML = "<div></div>";
+		const s = newMultiPlay(uiData, ["m1"], windowStart, windowEnd);
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		// masterT = 8s — past the [2s, 7s) event window.
+		jest.advanceTimersByTime(8000);
+		const svg = t.elem.querySelector(".js-detections");
+		expect(svg.innerHTML).toBe("");
+	});
+});

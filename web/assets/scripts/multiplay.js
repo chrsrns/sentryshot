@@ -9,6 +9,7 @@ import {
 	newMonitorNameByID,
 } from "./libs/common.js";
 import { NS_MILLISECOND } from "./libs/time.js";
+import { newDetectionRenderer, renderEvents } from "./components/player.js";
 
 /**
  * @typedef {import("./libs/time.js").UnixNano} UnixNano
@@ -293,6 +294,7 @@ export {
  * @property {?CoverageMap} coverage
  * @property {Promise} coveragePromise
  * @property {number} stalledSince
+ * @property {?{elem: Element, set: (sec: number) => void}} detections
  */
 
 const MAX_TILES = 4;
@@ -569,6 +571,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			coverage: undefined,
 			coveragePromise: Promise.resolve(),
 			stalledSince: 0,
+			detections: undefined,
 		};
 
 		renderBadge(tile);
@@ -616,9 +619,21 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 
 		tile.coveragePromise = fetchCoverage(abort.signal, monitorId, start, end).then(
 			(recs) => {
-				if (!dead) {
-					tile.coverage = newCoverageMap(recs, start, end);
+				if (dead) {
+					return recs;
 				}
+				tile.coverage = newCoverageMap(recs, start, end);
+				// Detection rects render from Finalized spans only, in
+				// window-start epoch ms per the renderer contract.
+				/** @type {import("./components/player.js").Event[]} */
+				const events = [];
+				for (const span of tile.coverage.finalized) {
+					if (span.events) {
+						events.push(...span.events);
+					}
+				}
+				tile.detections = newDetectionRenderer(start / NS_MILLISECOND, events);
+				$inner.append(tile.detections.elem);
 				return recs;
 			},
 		);
@@ -697,6 +712,14 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 	};
 
 	const renderStrips = () => {
+		const spanStyle = (span, background) => {
+			const left =
+				((span.start - start / NS_MILLISECOND) / (windowSpanSec * 1000)) * 100;
+			const width = ((span.end - span.start) / (windowSpanSec * 1000)) * 100;
+			return `top: 0; height: 100%; background: ${background}; left: ${left.toFixed(
+				3,
+			)}%; width: ${width.toFixed(3)}%;`;
+		};
 		/** @type {Element[]} */
 		const rows = [];
 		for (const tile of tiles) {
@@ -709,36 +732,40 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			if (tile.coverage !== undefined && !tile.coverage.unknown) {
 				for (const span of tile.coverage.finalized) {
 					$track.append(
-						htmlToElem(/* HTML */ `
-							<div
-								class="absolute"
-								style="top: 0; height: 100%; background: var(--color4); left: ${(
-									((span.start - start / NS_MILLISECOND) /
-										(windowSpanSec * 1000)) *
-									100
-								).toFixed(3)}%; width: ${(
-									((span.end - span.start) / (windowSpanSec * 1000)) *
-									100
-								).toFixed(3)}%;"
-							></div>
-						`),
+						htmlToElem(
+							`<div class="absolute" style="${spanStyle(
+								span,
+								"var(--color4)",
+							)}"></div>`,
+						),
 					);
+					// Event markers on the span's clipped region —
+					// renderEvents maps the events over [start, end].
+					if (span.events && span.events.length > 0) {
+						const $markers = htmlToElem(
+							`<div class="absolute" style="${spanStyle(
+								span,
+								"transparent",
+							)}"></div>`,
+						);
+						$markers.append(
+							...renderEvents({
+								start: span.start * NS_MILLISECOND,
+								end: span.end * NS_MILLISECOND,
+								events: span.events,
+							}),
+						);
+						$track.append($markers);
+					}
 				}
 				for (const span of tile.coverage.active) {
 					$track.append(
-						htmlToElem(/* HTML */ `
-							<div
-								class="absolute"
-								style="top: 0; height: 100%; background: var(--color1); left: ${(
-									((span.start - start / NS_MILLISECOND) /
-										(windowSpanSec * 1000)) *
-									100
-								).toFixed(3)}%; width: ${(
-									((span.end - span.start) / (windowSpanSec * 1000)) *
-									100
-								).toFixed(3)}%;"
-							></div>
-						`),
+						htmlToElem(
+							`<div class="absolute" style="${spanStyle(
+								span,
+								"var(--color1)",
+							)}"></div>`,
+						),
 					);
 				}
 			}
@@ -817,6 +844,12 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 				setOverlay(tile, "stalled");
 			}
 			updateTileRegion(tile);
+			if (
+				(tile.state === "playing" || tile.state === "gap") &&
+				tile.detections !== undefined
+			) {
+				tile.detections.set(masterT);
+			}
 			if (
 				!transportPlaying ||
 				halted ||
