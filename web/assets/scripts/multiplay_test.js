@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { jest } from "@jest/globals";
 import {
 	fetchCoverage,
 	newCoverageMap,
 	classifyVodFailure,
 	coverageState,
+	computeWindowEnd,
 	newMultiPlay,
 } from "./multiplay.js";
 
@@ -308,10 +310,10 @@ describe("classifyVodFailure", () => {
 });
 
 const flush = async () => {
-	// Let queued microtasks + dispatched listeners resolve.
-	await new Promise((resolve) => {
-		setTimeout(resolve, 0);
-	});
+	// Drain chained microtasks (fake-timer safe — no setTimeout).
+	for (let i = 0; i < 20; i++) {
+		await Promise.resolve();
+	}
 };
 
 describe("newMultiPlay", () => {
@@ -436,5 +438,267 @@ describe("newMultiPlay", () => {
 		const s = newMultiPlay(uiData, ["m1"], windowStart, windowEnd);
 		s.reset();
 		expect(calls[0].opts.signal.aborted).toBe(true);
+	});
+});
+
+describe("master clock", () => {
+	beforeEach(() => {
+		jest.useFakeTimers();
+	});
+	afterEach(() => {
+		jest.useRealTimers();
+	});
+
+	const uiData = /** @type {any} */ ({
+		csrfToken: "",
+		isAdmin: false,
+		monitorsInfo: {},
+		tz: "utc",
+	});
+
+	/**
+	 * @param {String[]} [monitors]
+	 * @param {any[]} [responses]
+	 */
+	const newS = (monitors = ["m1"], responses = [{ body: [] }, { body: [] }]) => {
+		mockFetchSeq(responses);
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () => Promise.resolve();
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.pause = () => {};
+		document.body.innerHTML = "<div></div>";
+		return newMultiPlay(uiData, monitors, windowStart, windowEnd);
+	};
+
+	describe("computeWindowEnd", () => {
+		const start = windowStart;
+		const hour = 3600 * NS_SECOND;
+
+		test("span under cap and before now", () => {
+			expect(computeWindowEnd(start, hour, start + 2 * hour)).toBe(start + hour);
+		});
+		test("span over 12h clamps at 12h margin", () => {
+			expect(computeWindowEnd(start, 24 * hour, start + 30 * hour)).toBe(
+				start + 12 * hour - NS_SECOND,
+			);
+		});
+		test("exactly-12h span clamps at margin", () => {
+			expect(computeWindowEnd(start, 12 * hour, start + 30 * hour)).toBe(
+				start + 12 * hour - NS_SECOND,
+			);
+		});
+		test("start+span past now clamps at now", () => {
+			expect(computeWindowEnd(start, 2 * hour, start + hour / 2)).toBe(
+				start + hour / 2,
+			);
+		});
+		test("end <= start refused", () => {
+			expect(computeWindowEnd(start, hour, start - 1)).toBeUndefined();
+		});
+		test("start < 1e9 refused", () => {
+			expect(computeWindowEnd(0, hour, hour * 2)).toBeUndefined();
+		});
+	});
+
+	test("reslave: drift > 0.5s seeks tile to masterT", async () => {
+		const s = newS();
+		const t = s.testing.tiles[0];
+		await flush();
+		t.state = "playing";
+		jest.advanceTimersByTime(3000);
+		expect(t.video.currentTime).toBe(3);
+	});
+
+	test("tick performs no seeks while transport paused", async () => {
+		const s = newS();
+		await flush();
+		s.pause();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		t.video.currentTime = 0;
+		jest.advanceTimersByTime(3000);
+		expect(t.video.currentTime).toBe(0);
+		expect(s.testing.masterT).toBe(0);
+	});
+
+	test("stalled tile reslaves on canplay", async () => {
+		const s = newS();
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		jest.advanceTimersByTime(2000);
+		t.video.dispatchEvent(new Event("waiting"));
+		expect(t.state).toBe("stalled");
+		jest.advanceTimersByTime(1000);
+		t.video.dispatchEvent(new Event("canplay"));
+		expect(t.state).toBe("playing");
+		expect(t.video.currentTime).toBe(3);
+	});
+
+	test("stalled > 30s escalates to error tile", async () => {
+		const s = newS(
+			["m1"],
+			[{ body: [] }, { body: [] }, { status: 500, body: "oops" }],
+		);
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		t.video.dispatchEvent(new Event("waiting"));
+		jest.advanceTimersByTime(31000);
+		await flush();
+		expect(t.state).toBe("error");
+	});
+
+	test("halts when all tiles ended", async () => {
+		const s = newS();
+		await flush();
+		s.testing.tiles[0].state = "ended";
+		jest.advanceTimersByTime(600);
+		expect(s.testing.halted).toBe(true);
+	});
+
+	test("in-window seek on halted session resumes clock", async () => {
+		const s = newS();
+		await flush();
+		s.testing.tiles[0].state = "ended";
+		jest.advanceTimersByTime(600);
+		expect(s.testing.halted).toBe(true);
+		s.seek(100);
+		expect(s.testing.masterT).toBe(100);
+		expect(s.testing.halted).toBe(false);
+	});
+
+	test("autoplay rejection boots session paused", async () => {
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () =>
+			Promise.reject(new DOMException("x", "NotAllowedError"));
+		mockFetchSeq([{ body: [] }, { body: [] }]);
+		document.body.innerHTML = "<div></div>";
+		const s = newMultiPlay(uiData, ["m1"], windowStart, windowEnd);
+		await flush();
+		expect(s.testing.transportPlaying).toBe(false);
+	});
+
+	test("ended tile revived by in-window seek while playing", async () => {
+		const s = newS(
+			["m1"],
+			[
+				{
+					body: [
+						{
+							id: "x",
+							state: "finalized",
+							data: { start: windowStart, end: windowEnd, events: [] },
+						},
+					],
+				},
+				{ body: [] },
+			],
+		);
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "ended";
+		let played = 0;
+		// @ts-ignore
+		t.video.play = () => {
+			played++;
+			return Promise.resolve();
+		};
+		s.seek(10);
+		expect(t.video.currentTime).toBe(10);
+		expect(played).toBe(1);
+		expect(t.state).toBe("playing");
+	});
+
+	test("ended tile stays paused on seek while transport paused", async () => {
+		const s = newS();
+		await flush();
+		s.pause();
+		const t = s.testing.tiles[0];
+		t.state = "ended";
+		let played = 0;
+		// @ts-ignore
+		t.video.play = () => {
+			played++;
+			return Promise.resolve();
+		};
+		s.seek(10);
+		expect(t.video.currentTime).toBe(10);
+		expect(played).toBe(0);
+	});
+
+	test("seek to window end skips ended tiles", async () => {
+		const s = newS();
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "ended";
+		t.video.currentTime = 50;
+		s.seek(3600);
+		expect(t.video.currentTime).toBe(50);
+		expect(t.state).toBe("ended");
+	});
+
+	test("halted play() does not propagate to ended tiles", async () => {
+		const s = newS();
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "ended";
+		jest.advanceTimersByTime(600);
+		expect(s.testing.halted).toBe(true);
+		let played = 0;
+		// @ts-ignore
+		t.video.play = () => {
+			played++;
+			return Promise.resolve();
+		};
+		s.play();
+		expect(played).toBe(0);
+	});
+
+	test("seek into gap marks no-footage", async () => {
+		const s = newS(
+			["m1"],
+			[
+				{
+					body: [
+						{
+							id: "x",
+							state: "finalized",
+							data: {
+								start: windowStart,
+								end: windowStart + 10 * NS_SECOND,
+								events: [],
+							},
+						},
+					],
+				},
+				{ body: [] },
+			],
+		);
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		s.seek(30);
+		expect(t.state).toBe("gap");
+		expect(t.marks.has("no-footage")).toBe(true);
+	});
+
+	test("seek while stalled writes currentTime", async () => {
+		const s = newS();
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "stalled";
+		s.seek(42);
+		expect(t.video.currentTime).toBe(42);
+	});
+
+	test("seek rebases anchor — no snap-back", async () => {
+		const s = newS();
+		await flush();
+		const t = s.testing.tiles[0];
+		t.state = "playing";
+		s.seek(10);
+		jest.advanceTimersByTime(2000);
+		expect(s.testing.masterT).toBeCloseTo(12, 1);
 	});
 });

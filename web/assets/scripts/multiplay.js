@@ -260,7 +260,14 @@ function classifyVodFailure(httpStatus, map) {
 	return "no-recordings";
 }
 
-export { fetchCoverage, newCoverageMap, coverageState, classifyVodFailure, newMultiPlay };
+export {
+	fetchCoverage,
+	newCoverageMap,
+	coverageState,
+	classifyVodFailure,
+	computeWindowEnd,
+	newMultiPlay,
+};
 
 /**
  * @typedef {import("./libs/common.js").UiData} UiData
@@ -285,9 +292,30 @@ export { fetchCoverage, newCoverageMap, coverageState, classifyVodFailure, newMu
  * @property {Set<String>} marks
  * @property {?CoverageMap} coverage
  * @property {Promise} coveragePromise
+ * @property {number} stalledSince
  */
 
 const MAX_TILES = 4;
+const HOUR_NS = 3600 * 1000000000;
+const SECOND_NS = 1000000000;
+
+/**
+ * Effective window end: span clamped to the vod 12h cap with a 1s
+ * margin (f64 ns-rounding could push an exactly-cap window over
+ * MaxDuration) and to now (live edge — Finalized only). Returns
+ * undefined for degenerate windows.
+ * @param {UnixNano} start
+ * @param {UnixNano} span
+ * @param {UnixNano} now
+ * @return {UnixNano|undefined}
+ */
+function computeWindowEnd(start, span, now) {
+	const end = Math.trunc(Math.min(start + span, start + HOUR_NS * 12 - SECOND_NS, now));
+	if (end <= start || start < 1e9) {
+		return;
+	}
+	return end;
+}
 
 /**
  * One tile per monitor, all vod streams sharing t=0 = window start.
@@ -303,7 +331,12 @@ const MAX_TILES = 4;
  *   exitFullscreen: () => void,
  *   seek: (sec: number) => void,
  *   reset: () => void,
- *   testing: {tiles: Tile[]},
+ *   testing: {
+ *     tiles: Tile[],
+ *     masterT: number,
+ *     halted: boolean,
+ *     transportPlaying: boolean,
+ *   },
  * }}
  */
 function newMultiPlay(uiData, monitorIds, start, end) {
@@ -316,17 +349,24 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 	let abort = new AbortController();
 	let dead = false;
 	/** Session transport flag: whether the user wants playback running. */
-	let playing = false;
+	let transportPlaying = false;
+	/** Master clock state: seconds since window start + wall-clock anchor. */
+	let masterT = 0;
+	let anchorMs = performance.now();
+	/** Display state: session reached data end (unlatched by seeks). */
+	let halted = false;
 
 	const windowSpanSec = (end - start) / 1000000000;
 
 	const columns = ids.length <= 2 ? ids.length : 2;
-	const elem = htmlToElem(/* HTML */ `
+	const elem = htmlToElem(/* HTML */ `<div class="multiplay"></div>`);
+	const $grid = htmlToElem(/* HTML */ `
 		<div
 			class="multiplay-grid"
 			style="display: grid; grid-template-columns: repeat(${columns}, 1fr);"
 		></div>
 	`);
+	elem.append($grid);
 
 	/** @type {Tile[]} */
 	const tiles = [];
@@ -528,6 +568,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			marks: new Set(),
 			coverage: undefined,
 			coveragePromise: Promise.resolve(),
+			stalledSince: 0,
 		};
 
 		renderBadge(tile);
@@ -548,11 +589,15 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		});
 
 		$video.addEventListener("canplay", () => {
-			if (dead) {
+			if (dead || isTerminal(tile.state)) {
 				return;
 			}
 			if (tile.state === "loading" || tile.state === "stalled") {
+				// Reslave: skipped seconds are not replayed.
+				tile.video.currentTime = masterT;
+				tile.stalledSince = 0;
 				tile.state = "playing";
+				setOverlay(tile, "");
 			}
 		});
 		$video.addEventListener("waiting", () => {
@@ -560,6 +605,8 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 				return;
 			}
 			tile.state = "stalled";
+			tile.stalledSince = performance.now();
+			setOverlay(tile, "stalled");
 		});
 		$video.addEventListener("ended", () => {
 			if (!dead && (tile.state === "playing" || tile.state === "gap")) {
@@ -582,7 +629,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 	for (const monitorId of ids) {
 		const tile = newTile(monitorId);
 		tiles.push(tile);
-		elem.append(tile.elem);
+		$grid.append(tile.elem);
 	}
 
 	/** Tiles backed by a vod stream — placeholder/error skipped. */
@@ -590,21 +637,225 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		return tiles.filter((t) => t.state !== "placeholder" && t.state !== "error");
 	};
 
-	const play = () => {
-		playing = true;
-		for (const tile of vodBacked()) {
-			if (tile.state === "ended") {
+	// Shared transport bar: play/pause + scrub + time label + per-monitor
+	// coverage strips (gap shading).
+	/** @type {HTMLImageElement} */
+	// @ts-ignore
+	const $playpauseImg = htmlToElem(/* HTML */ `
+		<img
+			style="aspect-ratio: 1; height: calc(var(--scale) * 1.5rem); filter: invert(90%);"
+			src="assets/icons/feather/pause.svg"
+		/>
+	`);
+	const $playpause = htmlToElem(`<button class="p-1 bg-transparent"></button>`, [
+		$playpauseImg,
+	]);
+	/** @type {HTMLInputElement} */
+	// @ts-ignore
+	const $scrub = htmlToElem(/* HTML */ `
+		<input
+			type="range"
+			min="0"
+			max="${windowSpanSec}"
+			step="0.01"
+			value="0"
+			class="js-multiplay-scrub w-full"
+			style="flex-grow: 1;"
+		/>
+	`);
+	const $time = htmlToElem(`<span class="js-multiplay-time px-1 text-color"></span>`);
+	const $strips = htmlToElem(`<div class="js-multiplay-strips"></div>`);
+	elem.append(
+		htmlToElem(
+			/* HTML */ `
+				<div
+					class="multiplay-transport flex items-center"
+					style="flex-direction: column; width: 100%;"
+				></div>
+			`,
+			[
+				htmlToElem(
+					/* HTML */ `
+						<div
+							class="flex items-center w-full"
+							style="align-items: center;"
+						></div>
+					`,
+					[$playpause, $scrub, $time],
+				),
+				$strips,
+			],
+		),
+	);
+
+	/** @param {number} seconds */
+	const formatClock = (seconds) => {
+		const s = Math.max(0, Math.floor(seconds));
+		const mm = String(Math.floor(s / 60)).padStart(2, "0");
+		const ss = String(s % 60).padStart(2, "0");
+		return `${mm}:${ss}`;
+	};
+
+	const renderStrips = () => {
+		/** @type {Element[]} */
+		const rows = [];
+		for (const tile of tiles) {
+			const $track = htmlToElem(/* HTML */ `
+				<div
+					class="relative w-full"
+					style="height: 4px; background: var(--color3);"
+				></div>
+			`);
+			if (tile.coverage !== undefined && !tile.coverage.unknown) {
+				for (const span of tile.coverage.finalized) {
+					$track.append(
+						htmlToElem(/* HTML */ `
+							<div
+								class="absolute"
+								style="top: 0; height: 100%; background: var(--color4); left: ${(
+									((span.start - start / NS_MILLISECOND) /
+										(windowSpanSec * 1000)) *
+									100
+								).toFixed(3)}%; width: ${(
+									((span.end - span.start) / (windowSpanSec * 1000)) *
+									100
+								).toFixed(3)}%;"
+							></div>
+						`),
+					);
+				}
+				for (const span of tile.coverage.active) {
+					$track.append(
+						htmlToElem(/* HTML */ `
+							<div
+								class="absolute"
+								style="top: 0; height: 100%; background: var(--color1); left: ${(
+									((span.start - start / NS_MILLISECOND) /
+										(windowSpanSec * 1000)) *
+									100
+								).toFixed(3)}%; width: ${(
+									((span.end - span.start) / (windowSpanSec * 1000)) *
+									100
+								).toFixed(3)}%;"
+							></div>
+						`),
+					);
+				}
+			}
+			rows.push($track);
+		}
+		$strips.replaceChildren(...rows);
+	};
+
+	/** Region marks + overlay for non-terminal tiles. */
+	const updateTileRegion = (tile) => {
+		if (isTerminal(tile.state) || tile.coverage === undefined) {
+			return;
+		}
+		const region = coverageState(tile.coverage, start + masterT * SECOND_NS);
+		tile.marks.clear();
+		switch (region) {
+			case "gap": {
+				tile.marks.add("no-footage");
+				if (tile.state === "playing" || tile.state === "gap") {
+					tile.state = "gap";
+					setOverlay(tile, "no footage");
+				}
+				break;
+			}
+			case "active": {
+				tile.marks.add("still-recording");
+				if (tile.state === "gap") {
+					tile.state = "playing";
+				}
+				if (tile.state === "playing") {
+					setOverlay(tile, "");
+				}
+				break;
+			}
+			default: {
+				// Finalized coverage, or unknown (never a gap).
+				if (tile.state === "gap") {
+					tile.state = "playing";
+				}
+				if (tile.state === "playing") {
+					setOverlay(tile, "");
+				}
+			}
+		}
+		renderBadge(tile);
+	};
+
+	const TICK_MS = 500;
+	const RESLAVE_SEC = 0.5;
+	const STALL_TIMEOUT_MS = 30000;
+
+	const tick = () => {
+		if (dead) {
+			return;
+		}
+		if (transportPlaying && !halted) {
+			masterT = Math.min((performance.now() - anchorMs) / 1000, windowSpanSec);
+		}
+		const allEnded =
+			vodBacked().length === 0 || vodBacked().every((t) => t.state === "ended");
+		halted = allEnded || masterT >= windowSpanSec;
+
+		$scrub.value = String(masterT);
+		$time.textContent = `${formatClock(masterT)} / ${formatClock(windowSpanSec)}`;
+
+		for (const tile of tiles) {
+			if (
+				tile.state === "stalled" &&
+				performance.now() - tile.stalledSince > STALL_TIMEOUT_MS
+			) {
+				// One-way escalation through the classification probe.
+				onStreamError(tile, false);
 				continue;
 			}
-			// Autoplay rejection (no user gesture yet) → session boots paused.
+			if (tile.state === "stalled" && tile.stalledSince !== 0) {
+				setOverlay(tile, "stalled");
+			}
+			updateTileRegion(tile);
+			if (
+				!transportPlaying ||
+				halted ||
+				(tile.state !== "playing" && tile.state !== "gap")
+			) {
+				continue;
+			}
+			if (Math.abs(tile.video.currentTime - masterT) > RESLAVE_SEC) {
+				tile.video.currentTime = masterT;
+			}
+		}
+	};
+
+	const tickId = setInterval(tick, TICK_MS);
+
+	const play = () => {
+		transportPlaying = true;
+		// Rebase the wall-clock anchor to the current masterT.
+		anchorMs = performance.now() - masterT * 1000;
+		$playpauseImg.src = "assets/icons/feather/pause.svg";
+		for (const tile of vodBacked()) {
+			// A halted session must not propagate play() to DOM-ended
+			// tiles — ended-element play auto-seeks to 0.
+			if (tile.state === "ended" || tile.state === "stalled") {
+				continue;
+			}
+			// Autoplay rejection (no user gesture yet) → session boots
+			// paused; the transport button stays the recovery path.
 			Promise.resolve(tile.video.play()).catch(() => {
-				playing = false;
+				transportPlaying = false;
+				$playpauseImg.src = "assets/icons/feather/play.svg";
 			});
 		}
 	};
 
 	const pause = () => {
-		playing = false;
+		transportPlaying = false;
+		masterT = Math.min((performance.now() - anchorMs) / 1000, windowSpanSec);
+		$playpauseImg.src = "assets/icons/feather/play.svg";
 		for (const tile of vodBacked()) {
 			tile.video.pause();
 		}
@@ -613,20 +864,42 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 	/** @param {number} seconds */
 	const seek = (seconds) => {
 		const target = Math.max(0, Math.min(seconds, windowSpanSec));
+		masterT = target;
+		// Rebase the anchor so the next tick derives masterT from the
+		// target instead of snapping back.
+		anchorMs = performance.now() - target * 1000;
+		if (halted && target < windowSpanSec && transportPlaying) {
+			halted = false;
+		}
 		for (const tile of vodBacked()) {
 			if (tile.state === "ended" && target >= windowSpanSec) {
 				continue;
 			}
 			tile.video.currentTime = target;
-			if (tile.state === "ended" && playing) {
+			if (tile.state === "ended" && transportPlaying) {
 				// currentTime clears `ended` ⊥ `paused` — replay needed.
 				Promise.resolve(tile.video.play()).catch(() => {});
 			}
 			if (tile.state === "ended") {
 				tile.state = "playing";
 			}
+			if (tile.state !== "loading" && tile.state !== "stalled") {
+				setOverlay(tile, "");
+			}
+			updateTileRegion(tile);
 		}
 	};
+
+	$playpause.addEventListener("click", () => {
+		if (transportPlaying) {
+			pause();
+		} else {
+			play();
+		}
+	});
+	$scrub.addEventListener("input", () => {
+		seek(Number($scrub.value));
+	});
 
 	const exitFullscreen = () => {
 		for (const tile of tiles) {
@@ -636,6 +909,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 
 	const reset = () => {
 		dead = true;
+		clearInterval(tickId);
 		abort.abort();
 		abort = new AbortController();
 		for (const tile of tiles) {
@@ -645,6 +919,12 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		}
 	};
 
+	// Boot: attempt autoplay; rejection leaves the session paused.
+	play();
+	for (const tile of tiles) {
+		tile.coveragePromise.then(renderStrips).catch(() => {});
+	}
+
 	return {
 		elem,
 		play,
@@ -652,6 +932,17 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		exitFullscreen,
 		seek,
 		reset,
-		testing: { tiles },
+		testing: {
+			tiles,
+			get masterT() {
+				return masterT;
+			},
+			get halted() {
+				return halted;
+			},
+			get transportPlaying() {
+				return transportPlaying;
+			},
+		},
 	};
 }
