@@ -1819,6 +1819,200 @@ mod tests {
         assert_eq!(pretty_hex(&want), pretty_hex(&got));
     }
 
+    // The leading gap is padded by construction: `first.pts = q.start` runs
+    // before the duration loop and `dts()` derives post-pin, so the first
+    // stts delta spans `next.dts - (q.start - dts_offset)` = `next.pts -
+    // q.start` — the offset cancels and must not shift the stream early.
+    // (ctts stays 0: generate_mp4 normalizes the first sample's cts via
+    // `dts_shift = pts - dts`.)
+    #[tokio::test]
+    async fn test_shift_start_dts_offset() {
+        let year_2000: UnixH264 = UnixNano::new(946_684_800 * SECOND).into();
+        let start_time = year_2000 + UnixNano::new(10 * MINUTE).into();
+
+        let temp_dir = TempDir::new().unwrap();
+        let mut rec_db = new_test_recdb(temp_dir.path()).await;
+
+        save_recording(
+            &mut rec_db,
+            start_time + UnixH264::new(10),
+            start_time + UnixH264::new(12),
+            vec![
+                VideoSample {
+                    pts: start_time + UnixH264::new(10),
+                    dts_offset: DtsOffset::new(2),
+                    avcc: Arc::new(PaddedBytes::new(vec![0x1])),
+                    random_access_present: true,
+                    duration: DurationH264::new(1),
+                },
+                VideoSample {
+                    pts: start_time + UnixH264::new(11),
+                    dts_offset: DtsOffset::new(2),
+                    avcc: Arc::new(PaddedBytes::new(vec![0x2])),
+                    duration: DurationH264::new(1),
+                    ..Default::default()
+                },
+            ],
+        )
+        .await;
+
+        let query = VodQuery {
+            monitor_id: "x".to_owned().try_into().unwrap(),
+            start: start_time.into(),
+            end: UnixNano::from(start_time + UnixH264::new(12)) + UnixNano::new(1),
+            cache_id: 0,
+        };
+        let got = new_vod_reader_read_all(&rec_db, query).await;
+
+        #[rustfmt::skip]
+        let want: Vec<u8> = [
+            test_mp4(
+                [0, 0, 2, 0x7c],
+                [0, 0, 0, 0],
+                [0, 0, 2, 8],
+                [0, 0, 1, 0xa4],
+                [0, 0, 0, 0x0a],
+                [0, 0, 1, 0x4f],
+                [0, 0, 1, 0x0f],
+            ).as_slice(),
+            &[
+                0, 0, 0, 0x20, b's', b't', b't', b's',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 2, // Entry count.
+                0, 0, 0, 1, // Entry1 sample count.
+                0, 0, 0, 0xb, // Entry1 sample delta.
+                0, 0, 0, 1, // Entry2 sample count.
+                0, 0, 0, 1, // Entry2 sample delta.
+                0, 0, 0, 0x14, b's', b't', b's', b's',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 0, 1, // Entry1.
+                0, 0, 0, 0x18, b'c', b't', b't', b's',
+                1, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 0, 2, // Entry1 sample count.
+                0, 0, 0, 0, // Entry1 sample offset
+                0, 0, 0, 0x1c, b's', b't', b's', b'c',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 0, 1, // Entry1 first chunk.
+                0, 0, 0, 2, // Entry1 samples per chunk.
+                0, 0, 0, 1, // Entry1 sample description index.
+                0, 0, 0, 0x1c, b's', b't', b's', b'z',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 0, // Sample size.
+                0, 0, 0, 2, // Sample count.
+                0, 0, 0, 1, // Entry1 size.
+                0, 0, 0, 1, // Entry2 size.
+                0, 0, 0, 0x14, b's', b't', b'c', b'o',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 2, 0x98, // Chunk offset1.
+                //
+                0, 0, 0, 0x0a, b'm', b'd', b'a', b't',
+                1, 2,  // Data.
+            ]
+        ].into_iter().flatten().copied().collect();
+        assert_eq!(pretty_hex(&want), pretty_hex(&got));
+    }
+
+    // Regression guard at the boundary `first.dts == q.start`: kept samples
+    // need `dts >= q.start`, so with reorder the first kept sample sits at
+    // `pts = q.start + dts_offset` and the leading gap is exactly the
+    // offset. The first stts delta must be `dts_offset + duration` (3),
+    // anchored at `q.start - dts_offset` — a hypothetical pad writing
+    // `first.dts = q.start` would compress it to 1.
+    #[tokio::test]
+    async fn test_first_dts_at_start_dts_offset() {
+        let year_2000: UnixH264 = UnixNano::new(946_684_800 * SECOND).into();
+        let start_time = year_2000 + UnixNano::new(10 * MINUTE).into();
+
+        let temp_dir = TempDir::new().unwrap();
+        let mut rec_db = new_test_recdb(temp_dir.path()).await;
+
+        save_recording(
+            &mut rec_db,
+            start_time + UnixH264::new(2),
+            start_time + UnixH264::new(4),
+            vec![
+                VideoSample {
+                    pts: start_time + UnixH264::new(2),
+                    dts_offset: DtsOffset::new(2),
+                    avcc: Arc::new(PaddedBytes::new(vec![0x1])),
+                    random_access_present: true,
+                    duration: DurationH264::new(1),
+                },
+                VideoSample {
+                    pts: start_time + UnixH264::new(3),
+                    dts_offset: DtsOffset::new(2),
+                    avcc: Arc::new(PaddedBytes::new(vec![0x2])),
+                    duration: DurationH264::new(1),
+                    ..Default::default()
+                },
+            ],
+        )
+        .await;
+
+        let query = VodQuery {
+            monitor_id: "x".to_owned().try_into().unwrap(),
+            start: start_time.into(),
+            end: UnixNano::from(start_time + UnixH264::new(4)) + UnixNano::new(1),
+            cache_id: 0,
+        };
+        let got = new_vod_reader_read_all(&rec_db, query).await;
+
+        #[rustfmt::skip]
+        let want: Vec<u8> = [
+            test_mp4(
+                [0, 0, 2, 0x7c],
+                [0, 0, 0, 0],
+                [0, 0, 2, 8],
+                [0, 0, 1, 0xa4],
+                [0, 0, 0, 2],
+                [0, 0, 1, 0x4f],
+                [0, 0, 1, 0x0f],
+            ).as_slice(),
+            &[
+                0, 0, 0, 0x20, b's', b't', b't', b's',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 2, // Entry count.
+                0, 0, 0, 1, // Entry1 sample count.
+                0, 0, 0, 3, // Entry1 sample delta.
+                0, 0, 0, 1, // Entry2 sample count.
+                0, 0, 0, 1, // Entry2 sample delta.
+                0, 0, 0, 0x14, b's', b't', b's', b's',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 0, 1, // Entry1.
+                0, 0, 0, 0x18, b'c', b't', b't', b's',
+                1, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 0, 2, // Entry1 sample count.
+                0, 0, 0, 0, // Entry1 sample offset
+                0, 0, 0, 0x1c, b's', b't', b's', b'c',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 0, 1, // Entry1 first chunk.
+                0, 0, 0, 2, // Entry1 samples per chunk.
+                0, 0, 0, 1, // Entry1 sample description index.
+                0, 0, 0, 0x1c, b's', b't', b's', b'z',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 0, // Sample size.
+                0, 0, 0, 2, // Sample count.
+                0, 0, 0, 1, // Entry1 size.
+                0, 0, 0, 1, // Entry2 size.
+                0, 0, 0, 0x14, b's', b't', b'c', b'o',
+                0, 0, 0, 0, // FullBox.
+                0, 0, 0, 1, // Entry count.
+                0, 0, 2, 0x98, // Chunk offset1.
+                //
+                0, 0, 0, 0x0a, b'm', b'd', b'a', b't',
+                1, 2,  // Data.
+            ]
+        ].into_iter().flatten().copied().collect();
+        assert_eq!(pretty_hex(&want), pretty_hex(&got));
+    }
+
     async fn save_recording(
         rec_db: &mut RecDb,
         start_time: UnixH264,
