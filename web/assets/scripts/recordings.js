@@ -343,22 +343,46 @@ function init(uiData) {
 		setHashParam("mp-span", String(mpSpan));
 	};
 
-	// Composite multiplay modal: monitor picker + start picker +
-	// duration preset + start button.
-	const $mpMonitorList = htmlToElem(
-		`<div class="js-mp-monitors flex flex-col text-color px-2"></div>`,
-	);
+	// Composite multiplay modal, preset-first layout: camera chips,
+	// "play last" duration presets, a verbatim window readout, a
+	// collapsible calendar for a specific start time, and a Start CTA.
 	const mpSectionLabel = (text) => {
-		const el = htmlToElem(`<span class="px-2 text-2 text-color"></span>`);
+		const el = htmlToElem(
+			`<span class="px-2 text-color" style="font-size: calc(var(--scale) * 1.3rem); opacity: 0.7;"></span>`,
+		);
 		el.textContent = text;
 		return el;
 	};
+	const $mpMonitorList = htmlToElem(
+		`<div class="js-mp-monitors flex px-2" style="flex-wrap: wrap; gap: 4px;"></div>`,
+	);
+
+	const $mpWindow = htmlToElem(
+		`<div class="js-mp-window m-2 p-1 bg-color0 text-color"></div>`,
+	);
+	const updateMpWindow = () => {
+		const now = Date.now() * NS_MILLISECOND;
+		const start = mpStart === undefined ? now - mpSpan : mpStart;
+		const end = computeWindowEnd(start, mpSpan, now);
+		if (end === undefined) {
+			$mpWindow.textContent = "Window: invalid range";
+			return;
+		}
+		const fmt = (ns) =>
+			newTime(ns / NS_MILLISECOND, uiData.tz)
+				.format()
+				.slice(0, 19);
+		const suffix = end === now ? " (ends at now)" : "";
+		$mpWindow.textContent = `Window: ${fmt(start)} → ${fmt(end)}${suffix}`;
+	};
+
 	const mpDatePicker = newDatePicker(
 		uiData.tz,
 		{
 			/** @param {UnixNano} date */
 			setDate(date) {
 				mpStart = date;
+				updateMpWindow();
 			},
 		},
 		uiData.flags.weekStartSunday,
@@ -368,12 +392,27 @@ function init(uiData) {
 	// the picked time on Start instead.
 	mpDatePicker.testing.$apply.style.display = "none";
 	mpDatePicker.testing.$reset.style.display = "none";
+	/** @type {HTMLElement} */
+	// @ts-ignore
+	const $mpCalendar = mpDatePicker.elems[0];
+	$mpCalendar.style.display = "none";
 	let mpDateTouched = false;
 	for (const eventName of ["click", "change", "input"]) {
-		mpDatePicker.elems[0].addEventListener(eventName, () => {
+		$mpCalendar.addEventListener(eventName, () => {
 			mpDateTouched = true;
 		});
 	}
+	const $mpSpecificTime = htmlToElem(
+		`<span class="js-mp-specific px-2 text-color" style="cursor: pointer; opacity: 0.85;"></span>`,
+	);
+	$mpSpecificTime.textContent = "▸ From a specific time…";
+	$mpSpecificTime.addEventListener("click", () => {
+		const hidden = $mpCalendar.style.display === "none";
+		$mpCalendar.style.display = hidden ? "" : "none";
+		$mpSpecificTime.textContent = hidden
+			? "▾ From a specific time…"
+			: "▸ From a specific time…";
+	});
 
 	const $mpDurationList = htmlToElem(
 		`<div class="js-mp-durations flex px-2" style="flex-wrap: wrap;"></div>`,
@@ -400,22 +439,25 @@ function init(uiData) {
 		const span = mpSpanNames[target.textContent];
 		if (span !== undefined) {
 			mpSpan = span;
+			updateMpWindow();
 		}
 	});
 	const $mpStart = htmlToElem(/* HTML */ `
 		<button
-			class="js-mp-start m-auto p-1 text-1.5 text-color bg-color2 hover:bg-color3"
+			class="js-mp-start m-2 p-1 text-1.5 text-color bg-color2 hover:bg-color3"
+			style="width: calc(100% - var(--scale) * 1.6rem);"
 		>
-			Start
+			Start multiplay
 		</button>
 	`);
 	const mpModal = newModal("Multiplay", [
-		mpSectionLabel("Monitors"),
+		mpSectionLabel("CAMERAS"),
 		$mpMonitorList,
-		mpSectionLabel("Start"),
-		...mpDatePicker.elems,
-		mpSectionLabel("Duration"),
+		mpSectionLabel("PLAY LAST"),
 		$mpDurationList,
+		$mpWindow,
+		$mpSpecificTime,
+		$mpCalendar,
 		$mpStart,
 	]);
 
@@ -425,39 +467,40 @@ function init(uiData) {
 			document.body.append(mpModal.elem);
 			mpModalRendered = true;
 		}
-		// Rebuild the checklist each open; pre-check the current
-		// `monitors` hash selection.
+		// Rebuild the chips each open; pre-select the current `monitors`
+		// hash selection.
 		const selected = getHashParam("monitors").split(",");
 		$mpMonitorList.replaceChildren(
 			...Object.values(uiData.monitorsInfo).map((monitor) => {
-				/** @type {HTMLInputElement} */
-				// @ts-ignore
-				const $box = htmlToElem(
-					`<input class="js-mp-monitor" type="checkbox" data="${monitor.id}" />`,
+				const $chip = htmlToElem(
+					`<span class="js-mp-monitor js-option px-2 border text-1.5 border-color1 text-color" data="${monitor.id}"></span>`,
 				);
+				$chip.textContent = monitor.name;
 				if (selected.includes(monitor.id)) {
-					$box.checked = true;
+					$chip.classList.add("modal-select-option-selected");
 				}
-				const $label = htmlToElem(
-					`<label class="flex items-center text-1.5 text-color px-2"></label>`,
-					[$box],
-				);
-				$label.append(document.createTextNode(monitor.name));
-				return $label;
+				return $chip;
 			}),
 		);
+		updateMpWindow();
 		mpModal.open();
 	};
+
+	$mpMonitorList.addEventListener("click", (e) => {
+		const target = e.target;
+		if (target instanceof HTMLElement && target.classList.contains("js-mp-monitor")) {
+			target.classList.toggle("modal-select-option-selected");
+		}
+	});
 
 	$mpStart.addEventListener("click", () => {
 		if (mpDateTouched) {
 			mpDatePicker.apply();
 		}
 		const ids = [];
-		for (const $box of $mpMonitorList.querySelectorAll(".js-mp-monitor")) {
-			// @ts-ignore
-			if ($box.checked) {
-				ids.push($box.attributes["data"].value);
+		for (const $chip of $mpMonitorList.querySelectorAll(".js-mp-monitor")) {
+			if ($chip.classList.contains("modal-select-option-selected")) {
+				ids.push($chip.attributes["data"].value);
 			}
 		}
 		setHashParam("monitors", ids.join(","));

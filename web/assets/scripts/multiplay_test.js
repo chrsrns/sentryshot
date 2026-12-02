@@ -956,17 +956,22 @@ describe("recordings multiplay mode", () => {
 		const modal = document.querySelector(".modal-open");
 		expect(modal).not.toBeNull();
 
-		// Modal holds its own monitor picker, start picker, duration list.
+		// Modal holds camera chips, duration presets, a window readout,
+		// and a collapsed specific-time disclosure.
 		expect(modal.querySelector(".js-mp-monitors")).not.toBeNull();
-		expect(modal.querySelector(".date-picker-day-btn")).not.toBeNull();
 		expect(modal.querySelector(".js-mp-durations")).not.toBeNull();
+		expect(modal.querySelector(".js-mp-window")).not.toBeNull();
+		expect(modal.querySelector(".js-mp-specific")).not.toBeNull();
+		expect(modal.querySelector(".js-mp-window").textContent).toContain("Window:");
+		expect(
+			// @ts-ignore
+			modal.querySelector(".date-picker-day-btn").offsetParent,
+		).toBeNull(); // calendar collapsed.
 
-		// "a" pre-checked from the hash; check "b" too, pick 10 minutes.
-		const boxes = modal.querySelectorAll(".js-mp-monitor");
-		// @ts-ignore
-		expect(boxes[0].checked).toBe(true);
-		// @ts-ignore
-		boxes[1].checked = true;
+		// "a" pre-selected from the hash; select "b" too, pick 10 minutes.
+		const chips = modal.querySelectorAll(".js-mp-monitor");
+		expect(chips[0].classList.contains("modal-select-option-selected")).toBe(true);
+		chips[1].dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		const option = modal.querySelector(".js-mp-durations .js-option");
 		option.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		modal
