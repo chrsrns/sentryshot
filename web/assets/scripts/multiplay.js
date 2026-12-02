@@ -294,6 +294,7 @@ export {
  * @property {?CoverageMap} coverage
  * @property {Promise} coveragePromise
  * @property {number} stalledSince
+ * @property {boolean} probeRunning
  * @property {?{elem: Element, set: (sec: number) => void}} detections
  */
 
@@ -406,8 +407,17 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 	 * @param {boolean} codecSuspect
 	 */
 	const onStreamError = async (tile, codecSuspect) => {
+		if (tile.probeRunning) {
+			return;
+		}
+		tile.probeRunning = true;
 		// Classification waits for the coverage attempt to settle.
-		await tile.coveragePromise;
+		try {
+			await tile.coveragePromise;
+		} catch (error) {
+			tile.probeRunning = false;
+			return void error;
+		}
 		if (dead || isTerminal(tile.state)) {
 			return;
 		}
@@ -571,6 +581,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			coverage: undefined,
 			coveragePromise: Promise.resolve(),
 			stalledSince: 0,
+			probeRunning: false,
 			detections: undefined,
 		};
 
@@ -729,6 +740,14 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 					style="height: 4px; background: var(--color3);"
 				></div>
 			`);
+			if (tile.coverage !== undefined && tile.coverage.unknown) {
+				// Coverage fetch failed — error badge across the track.
+				$track.append(
+					htmlToElem(
+						`<div class="absolute" style="left: 0; right: 0; top: 0; bottom: 0; background: var(--color-red);"></div>`,
+					),
+				);
+			}
 			if (tile.coverage !== undefined && !tile.coverage.unknown) {
 				for (const span of tile.coverage.finalized) {
 					$track.append(
@@ -881,6 +900,9 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			Promise.resolve(tile.video.play()).catch(() => {
 				transportPlaying = false;
 				$playpauseImg.src = "assets/icons/feather/play.svg";
+				for (const t of vodBacked()) {
+					t.video.pause();
+				}
 			});
 		}
 	};

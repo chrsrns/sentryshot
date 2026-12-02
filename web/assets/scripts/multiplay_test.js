@@ -441,6 +441,21 @@ describe("newMultiPlay", () => {
 		s.reset();
 		expect(calls[0].opts.signal.aborted).toBe(true);
 	});
+
+	test("failed coverage fetch paints an error band on the strip", async () => {
+		const s = newSession(
+			["m1"],
+			[
+				{ status: 404, body: "x" },
+				{ status: 500, body: "err" },
+			],
+		);
+		await flush();
+		const band = s.elem.querySelector(
+			".js-multiplay-strips div[style*='--color-red']",
+		);
+		expect(band).not.toBeNull();
+	});
 });
 
 describe("master clock", () => {
