@@ -786,4 +786,5 @@ export {
 	newOptionsMenuBtn,
 	newSelectOne,
 	newSelectMonitor,
+	newDatePicker,
 };

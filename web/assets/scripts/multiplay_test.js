@@ -938,7 +938,7 @@ describe("recordings multiplay mode", () => {
 		expect(document.querySelectorAll(".multiplay-grid > *")).toHaveLength(1);
 	});
 
-	test("toggle opens duration modal, selection starts session", async () => {
+	test("modal: pick monitor + duration, start enters session", async () => {
 		setupDom();
 		window.location.hash = "#monitors=a";
 		mockFetchSeq([
@@ -953,11 +953,28 @@ describe("recordings multiplay mode", () => {
 
 		filmBtn().click();
 		await flush();
-		const option = document.querySelector(".modal-open .js-option");
-		expect(option).not.toBeNull();
+		const modal = document.querySelector(".modal-open");
+		expect(modal).not.toBeNull();
+
+		// Modal holds its own monitor picker, start picker, duration list.
+		expect(modal.querySelector(".js-mp-monitors")).not.toBeNull();
+		expect(modal.querySelector(".date-picker-day-btn")).not.toBeNull();
+		expect(modal.querySelector(".js-mp-durations")).not.toBeNull();
+
+		// "a" pre-checked from the hash; check "b" too, pick 10 minutes.
+		const boxes = modal.querySelectorAll(".js-mp-monitor");
+		// @ts-ignore
+		expect(boxes[0].checked).toBe(true);
+		// @ts-ignore
+		boxes[1].checked = true;
+		const option = modal.querySelector(".js-mp-durations .js-option");
 		option.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+		modal
+			.querySelector(".js-mp-start")
+			.dispatchEvent(new MouseEvent("click", { bubbles: true }));
 		await flush();
 
+		expect(getHashParam("monitors")).toBe("a,b");
 		expect(document.querySelector(".multiplay")).not.toBeNull();
 		expect(getHashParam("mp-span")).toBe("600000000000");
 		expect(Number(getHashParam("mp-start"))).toBeGreaterThan(0);

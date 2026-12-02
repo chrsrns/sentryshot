@@ -8,6 +8,7 @@ import {
 	setHashParam,
 	removeEmptyValues,
 	relativePathname,
+	htmlToElem,
 } from "./libs/common.js";
 import { NS_MILLISECOND, newTime } from "./libs/time.js";
 import { newPlayer } from "./components/player.js";
@@ -15,8 +16,9 @@ import {
 	newOptionsMenu,
 	newOptionsBtn,
 	newOptionsMenuBtn,
+	newDatePicker,
 } from "./components/optionsMenu.js";
-import { newModalSelect } from "./components/modal.js";
+import { newModal } from "./components/modal.js";
 import { newMultiPlay, computeWindowEnd } from "./multiplay.js";
 
 /**
@@ -341,43 +343,125 @@ function init(uiData) {
 		setHashParam("mp-span", String(mpSpan));
 	};
 
-	const mpDurationModal = newModalSelect(
-		"Duration",
-		Object.keys(mpSpanNames),
-		(name) => {
-			const span = mpSpanNames[name];
-			if (span !== undefined) {
-				mpSpan = span;
-				enterMultiplay();
-			}
-		},
-		document.body,
+	// Composite multiplay modal: monitor picker + start picker +
+	// duration preset + start button.
+	const $mpMonitorList = htmlToElem(
+		`<div class="js-mp-monitors flex flex-col text-color px-2"></div>`,
 	);
+	const mpSectionLabel = (text) => {
+		const el = htmlToElem(`<span class="px-2 text-2 text-color"></span>`);
+		el.textContent = text;
+		return el;
+	};
+	const mpDatePicker = newDatePicker(
+		uiData.tz,
+		{
+			/** @param {UnixNano} date */
+			setDate(date) {
+				mpStart = date;
+			},
+		},
+		uiData.flags.weekStartSunday,
+		minTime,
+	);
+	const $mpDurationList = htmlToElem(
+		`<div class="js-mp-durations flex px-2" style="flex-wrap: wrap;"></div>`,
+	);
+	for (const name of Object.keys(mpSpanNames)) {
+		const $option = htmlToElem(
+			`<span data="${name}" class="js-option px-2 border text-1.5 border-color1 text-color"></span>`,
+		);
+		$option.textContent = name;
+		if (mpSpanNames[name] === mpSpan) {
+			$option.classList.add("modal-select-option-selected");
+		}
+		$mpDurationList.append($option);
+	}
+	$mpDurationList.addEventListener("click", (e) => {
+		const target = e.target;
+		if (!(target instanceof HTMLElement) || !target.classList.contains("js-option")) {
+			return;
+		}
+		for (const $option of $mpDurationList.querySelectorAll(".js-option")) {
+			$option.classList.remove("modal-select-option-selected");
+		}
+		target.classList.add("modal-select-option-selected");
+		const span = mpSpanNames[target.textContent];
+		if (span !== undefined) {
+			mpSpan = span;
+		}
+	});
+	const $mpStart = htmlToElem(/* HTML */ `
+		<button
+			class="js-mp-start m-auto p-1 text-1.5 text-color bg-color2 hover:bg-color3"
+		>
+			Start
+		</button>
+	`);
+	const mpModal = newModal("Multiplay", [
+		mpSectionLabel("Monitors"),
+		$mpMonitorList,
+		mpSectionLabel("Start"),
+		...mpDatePicker.elems,
+		mpSectionLabel("Duration"),
+		$mpDurationList,
+		$mpStart,
+	]);
+
+	let mpModalRendered = false;
+	const openMpModal = () => {
+		if (!mpModalRendered) {
+			document.body.append(mpModal.elem);
+			mpModalRendered = true;
+		}
+		// Rebuild the checklist each open; pre-check the current
+		// `monitors` hash selection.
+		const selected = getHashParam("monitors").split(",");
+		$mpMonitorList.replaceChildren(
+			...Object.values(uiData.monitorsInfo).map((monitor) => {
+				/** @type {HTMLInputElement} */
+				// @ts-ignore
+				const $box = htmlToElem(
+					`<input class="js-mp-monitor" type="checkbox" data="${monitor.id}" />`,
+				);
+				if (selected.includes(monitor.id)) {
+					$box.checked = true;
+				}
+				const $label = htmlToElem(
+					`<label class="flex items-center text-1.5 text-color px-2"></label>`,
+					[$box],
+				);
+				$label.append(document.createTextNode(monitor.name));
+				return $label;
+			}),
+		);
+		mpModal.open();
+	};
+
+	$mpStart.addEventListener("click", () => {
+		const ids = [];
+		for (const $box of $mpMonitorList.querySelectorAll(".js-mp-monitor")) {
+			// @ts-ignore
+			if ($box.checked) {
+				ids.push($box.attributes["data"].value);
+			}
+		}
+		setHashParam("monitors", ids.join(","));
+		mpModal.close();
+		enterMultiplay();
+	});
 
 	const mpToggle = () => {
 		if (session === undefined) {
-			mpDurationModal.open();
+			openMpModal();
 		} else {
 			exitMultiplay();
 		}
 	};
 
-	const mpDateContent = {
-		/** @param {UnixNano} date */
-		setDate(date) {
-			mpStart = date;
-		},
-	};
-
 	/** @type {Element[]} */
 	let buttons = [
 		newOptionsMenuBtn(mpToggle, "assets/icons/feather/film.svg"),
-		...newOptionsBtn.date(
-			uiData.tz,
-			mpDateContent,
-			uiData.flags.weekStartSunday,
-			minTime,
-		).elems,
 		...newOptionsBtn.gridSize(viewer),
 		...newOptionsBtn.date(uiData.tz, viewer, uiData.flags.weekStartSunday, minTime)
 			.elems,
