@@ -512,7 +512,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		`);
 		const $badge = htmlToElem(/* HTML */ `
 			<span
-				class="js-multiplay-badge absolute px-1 text-color bg-color0"
+				class="js-multiplay-badge player-overlay absolute px-1 text-color bg-color0"
 				style="z-index: 2; top: 0; left: 0;"
 			></span>
 		`);
@@ -552,13 +552,28 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 				></div>
 			`,
 			[
+				htmlToElem(/* HTML */ `
+					<input
+						id="mp-overlay-${monitorId}"
+						class="player-overlay-checkbox absolute"
+						style="opacity: 0;"
+						type="checkbox"
+					/>
+				`),
+				htmlToElem(/* HTML */ `
+					<label
+						for="mp-overlay-${monitorId}"
+						class="absolute w-full h-full"
+						style="z-index: 1; opacity: 0.5;"
+					></label>
+				`),
 				$video,
 				$badge,
 				$overlay,
 				htmlToElem(
 					/* HTML */ `
 						<div
-							class="absolute flex"
+							class="player-overlay absolute flex"
 							style="z-index: 2; right: 0; bottom: 0;"
 						></div>
 					`,
