@@ -508,6 +508,17 @@ describe("master clock", () => {
 		expect(band.style.width).toBe("1.000%");
 	});
 
+	test("strip playhead tracks masterT", async () => {
+		const s = newS();
+		await flush();
+		jest.advanceTimersByTime(2000);
+		const track = s.elem.querySelector(".js-mp-playhead");
+		expect(track).not.toBeNull();
+		// masterT ~2s of a 3600s window ≈ 0.056%.
+		// @ts-ignore
+		expect(track.style.left).toBe("0.056%");
+	});
+
 	describe("computeWindowEnd", () => {
 		const start = windowStart;
 		const hour = 3600 * NS_SECOND;

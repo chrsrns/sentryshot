@@ -297,6 +297,7 @@ export {
  * @property {boolean} probeRunning
  * @property {?Element} buffer
  * @property {String} bufferKey
+ * @property {?Element} playhead
  * @property {?{elem: Element, set: (sec: number) => void}} detections
  */
 
@@ -601,6 +602,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			probeRunning: false,
 			buffer: undefined,
 			bufferKey: "",
+			playhead: undefined,
 			detections: undefined,
 		};
 
@@ -815,6 +817,11 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 				`<div class="absolute" style="left: 0; right: 0; top: 0; bottom: 0;"></div>`,
 			);
 			$track.append(tile.buffer);
+			// Playhead: aligns with the scrub thumb's masterT position.
+			tile.playhead = htmlToElem(
+				`<div class="js-mp-playhead absolute" style="top: 0; bottom: 0; width: 2px; background: var(--color-text);"></div>`,
+			);
+			$track.append(tile.playhead);
 			if (tile.coverage !== undefined && tile.coverage.unknown) {
 				// Coverage fetch failed — error badge across the track.
 				$track.append(
@@ -867,6 +874,17 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		renderBadge(tile);
 	};
 
+	/** Move every track's playhead to masterT. */
+	const paintPlayheads = () => {
+		const left = `${((masterT / windowSpanSec) * 100).toFixed(3)}%`;
+		for (const tile of tiles) {
+			if (tile.playhead !== undefined) {
+				// @ts-ignore
+				tile.playhead.style.left = left;
+			}
+		}
+	};
+
 	/** Repaint one tile's buffered-ahead band from `video.buffered`. */
 	const paintBuffered = (tile) => {
 		if (tile.buffer === undefined) {
@@ -916,6 +934,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 
 		$scrub.value = String(masterT);
 		$time.textContent = `${formatClock(masterT)} / ${formatClock(windowSpanSec)}`;
+		paintPlayheads();
 
 		for (const tile of tiles) {
 			if (
@@ -994,6 +1013,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 		if (halted && target < windowSpanSec && transportPlaying) {
 			halted = false;
 		}
+		paintPlayheads();
 		for (const tile of vodBacked()) {
 			if (tile.state === "ended" && target >= windowSpanSec) {
 				continue;
