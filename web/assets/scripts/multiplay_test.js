@@ -5,6 +5,7 @@ import {
 	newCoverageMap,
 	classifyVodFailure,
 	coverageState,
+	newMultiPlay,
 } from "./multiplay.js";
 
 const NS_SECOND = 1000000000;
@@ -303,5 +304,137 @@ describe("classifyVodFailure", () => {
 
 	test("unknown coverage = error", () => {
 		expect(classifyVodFailure(404, mapWith([], [], true))).toBe("error");
+	});
+});
+
+const flush = async () => {
+	// Let queued microtasks + dispatched listeners resolve.
+	await new Promise((resolve) => {
+		setTimeout(resolve, 0);
+	});
+};
+
+describe("newMultiPlay", () => {
+	const uiData = /** @type {any} */ ({
+		csrfToken: "",
+		isAdmin: false,
+		monitorsInfo: {},
+		tz: "utc",
+	});
+
+	const newSession = (monitors, coverageResponses = []) => {
+		mockFetchSeq(coverageResponses);
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () => {};
+		document.body.innerHTML = "<div></div>";
+		const session = newMultiPlay(uiData, monitors, windowStart, windowEnd);
+		return session;
+	};
+
+	const tileState = (session, i) => {
+		return session.testing.tiles[i].state;
+	};
+
+	test("vod url params", () => {
+		const s = newSession(["m1"]);
+		const src = s.testing.tiles[0].elem.querySelector("source").src;
+		const q = new URL(src).searchParams;
+		expect(q.get("monitor-id")).toBe("m1");
+		expect(q.get("start")).toBe(String(Math.trunc(windowStart)));
+		expect(q.get("end")).toBe(String(Math.trunc(windowEnd)));
+		expect(/^\d+$/u.test(q.get("cache-id"))).toBe(true);
+		expect(s.testing.tiles[0].video.hasAttribute("disablepictureinpicture")).toBe(
+			true,
+		);
+	});
+
+	test("monitors deduped", () => {
+		const s = newSession(["m1", "m1", "m2"]);
+		expect(s.testing.tiles).toHaveLength(2);
+	});
+
+	test("0 monitors refused", () => {
+		expect(newSession([])).toBeUndefined();
+	});
+
+	test("5th monitor refused", () => {
+		expect(newSession(["a", "b", "c", "d", "e"])).toBeUndefined();
+	});
+
+	test("probe 404 + empty coverage = no-recordings placeholder", async () => {
+		const s = newSession(
+			["m1"],
+			[{ body: [] }, { body: [] }, { status: 404, body: "no recordings" }],
+		);
+		const t = s.testing.tiles[0];
+		t.elem.querySelector("source").dispatchEvent(new Event("error"));
+		await flush();
+		expect(tileState(s, 0)).toBe("placeholder");
+		expect(t.marks.has("no-footage")).toBe(true);
+	});
+
+	test("probe 404 + active coverage = still-recording placeholder", async () => {
+		const activeRec = {
+			id: "x",
+			state: "active",
+			data: {
+				start: windowStart,
+				end: windowStart + 5 * NS_SECOND,
+				events: [],
+			},
+		};
+		const s = newSession(
+			["m1"],
+			[{ body: [activeRec] }, { body: [] }, { status: 404, body: "no recordings" }],
+		);
+		const t = s.testing.tiles[0];
+		t.elem.querySelector("source").dispatchEvent(new Event("error"));
+		await flush();
+		expect(tileState(s, 0)).toBe("placeholder");
+		expect(t.marks.has("still-recording")).toBe(true);
+	});
+
+	test("probe 500 = error tile", async () => {
+		const s = newSession(
+			["m1"],
+			[{ body: [] }, { body: [] }, { status: 500, body: "error printed to logs" }],
+		);
+		const t = s.testing.tiles[0];
+		t.elem.querySelector("source").dispatchEvent(new Event("error"));
+		await flush();
+		expect(tileState(s, 0)).toBe("error");
+	});
+
+	test("probe fetch failure = generic error tile", async () => {
+		const s = newSession(["m1"], [{ body: [] }, { body: [] }, new Error("net down")]);
+		const t = s.testing.tiles[0];
+		t.elem.querySelector("source").dispatchEvent(new Event("error"));
+		await flush();
+		expect(tileState(s, 0)).toBe("error");
+	});
+
+	test("probe 200 after source error = codec-unsupported error", async () => {
+		const s = newSession(
+			["m1"],
+			[{ body: [] }, { body: [] }, { status: 206, body: "" }],
+		);
+		const t = s.testing.tiles[0];
+		t.elem.querySelector("source").dispatchEvent(new Event("error"));
+		await flush();
+		expect(tileState(s, 0)).toBe("error");
+	});
+
+	test("reset aborts in-flight coverage fetch", () => {
+		const calls = [];
+		// @ts-ignore
+		window.fetch = (url, opts) => {
+			calls.push({ url, opts });
+			return new Promise(() => {});
+		};
+		// @ts-ignore
+		window.HTMLMediaElement.prototype.play = () => {};
+		const s = newMultiPlay(uiData, ["m1"], windowStart, windowEnd);
+		s.reset();
+		expect(calls[0].opts.signal.aborted).toBe(true);
 	});
 });

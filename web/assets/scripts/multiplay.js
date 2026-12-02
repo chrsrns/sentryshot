@@ -2,7 +2,12 @@
 
 // @ts-check
 
-import { removeEmptyValues, relativePathname } from "./libs/common.js";
+import {
+	removeEmptyValues,
+	relativePathname,
+	htmlToElem,
+	newMonitorNameByID,
+} from "./libs/common.js";
 import { NS_MILLISECOND } from "./libs/time.js";
 
 /**
@@ -255,4 +260,398 @@ function classifyVodFailure(httpStatus, map) {
 	return "no-recordings";
 }
 
-export { fetchCoverage, newCoverageMap, coverageState, classifyVodFailure };
+export { fetchCoverage, newCoverageMap, coverageState, classifyVodFailure, newMultiPlay };
+
+/**
+ * @typedef {import("./libs/common.js").UiData} UiData
+ */
+
+/**
+ * Tile states: `loading` → `playing` | `placeholder` | `error`, plus the
+ * tick-derived `stalled`/`gap`/`ended`. `placeholder`/`error` are
+ * terminal and keep their grid slot.
+ * @typedef {"loading"|"playing"|"stalled"|"gap"|"placeholder"|"error"|"ended"} TileState
+ */
+
+/**
+ * @typedef Tile
+ * @property {String} monitorId
+ * @property {String} videoPath
+ * @property {Element} elem
+ * @property {HTMLVideoElement} video
+ * @property {HTMLElement} overlay
+ * @property {Element} badge
+ * @property {TileState} state
+ * @property {Set<String>} marks
+ * @property {?CoverageMap} coverage
+ * @property {Promise} coveragePromise
+ */
+
+const MAX_TILES = 4;
+
+/**
+ * One tile per monitor, all vod streams sharing t=0 = window start.
+ * Refuses 0 or >4 monitors.
+ * @param {UiData} uiData
+ * @param {String[]} monitorIds
+ * @param {UnixNano} start
+ * @param {UnixNano} end
+ * @return {undefined|{
+ *   elem: Element,
+ *   play: () => void,
+ *   pause: () => void,
+ *   exitFullscreen: () => void,
+ *   seek: (sec: number) => void,
+ *   reset: () => void,
+ *   testing: {tiles: Tile[]},
+ * }}
+ */
+function newMultiPlay(uiData, monitorIds, start, end) {
+	const ids = [...new Set(monitorIds)];
+	if (ids.length === 0 || ids.length > MAX_TILES) {
+		return;
+	}
+	const monitorNameByID = newMonitorNameByID(uiData.monitorsInfo);
+
+	let abort = new AbortController();
+	let dead = false;
+	/** Session transport flag: whether the user wants playback running. */
+	let playing = false;
+
+	const windowSpanSec = (end - start) / 1000000000;
+
+	const columns = ids.length <= 2 ? ids.length : 2;
+	const elem = htmlToElem(/* HTML */ `
+		<div
+			class="multiplay-grid"
+			style="display: grid; grid-template-columns: repeat(${columns}, 1fr);"
+		></div>
+	`);
+
+	/** @type {Tile[]} */
+	const tiles = [];
+
+	/** @param {Tile} tile @param {String} text */
+	const setOverlay = (tile, text) => {
+		tile.overlay.textContent = text;
+		tile.overlay.style.display = text === "" ? "none" : "flex";
+	};
+
+	/**
+	 * Post-await state check — TS narrowing can't see callbacks changing it.
+	 * @param {TileState} state
+	 */
+	const isTerminal = (state) => {
+		return state === "placeholder" || state === "error";
+	};
+
+	/** @param {Tile} tile */
+	const renderBadge = (tile) => {
+		const parts = [`${monitorNameByID(tile.monitorId)}`];
+		if (tile.marks.has("still-recording")) {
+			parts.push("still recording");
+		}
+		if (tile.marks.has("no-footage")) {
+			parts.push("no footage");
+		}
+		tile.badge.textContent = parts.join(" — ");
+	};
+
+	/**
+	 * Vod stream failed: probe the URL with a byte-range fetch to recover
+	 * status + body, then classify via the coverage map.
+	 * @param {Tile} tile
+	 * @param {boolean} codecSuspect
+	 */
+	const onStreamError = async (tile, codecSuspect) => {
+		// Classification waits for the coverage attempt to settle.
+		await tile.coveragePromise;
+		if (dead || isTerminal(tile.state)) {
+			return;
+		}
+
+		let status, body;
+		try {
+			const response = await fetch(tile.videoPath, {
+				headers: { Range: "bytes=0-0" },
+				signal: abort.signal,
+			});
+			status = response.status;
+			body = await response.text();
+		} catch (error) {
+			if (error instanceof DOMException && error.name === "AbortError") {
+				return;
+			}
+		}
+		if (dead || isTerminal(tile.state)) {
+			return;
+		}
+
+		if (status === undefined) {
+			tile.state = "error";
+			setOverlay(tile, "stream failed");
+			return;
+		}
+		if (status >= 200 && status < 300) {
+			tile.state = "error";
+			setOverlay(
+				tile,
+				codecSuspect
+					? "recording may use a codec this browser can't play (e.g. h265)"
+					: "stream failed",
+			);
+			return;
+		}
+
+		const coverage =
+			tile.coverage === undefined
+				? newCoverageMap(undefined, start, end)
+				: tile.coverage;
+		switch (classifyVodFailure(status, coverage)) {
+			case "still-recording": {
+				tile.state = "placeholder";
+				tile.marks.add("still-recording");
+				setOverlay(tile, "still recording");
+				renderBadge(tile);
+				break;
+			}
+			case "no-recordings": {
+				tile.state = "placeholder";
+				tile.marks.add("no-footage");
+				setOverlay(tile, "no recordings in range");
+				renderBadge(tile);
+				break;
+			}
+			default: {
+				tile.state = "error";
+				setOverlay(tile, `error ${status}: ${body}`);
+			}
+		}
+	};
+
+	/** @param {String} monitorId @return {Tile} */
+	const newTile = (monitorId) => {
+		const query = new URLSearchParams({
+			"monitor-id": monitorId,
+			start: String(Math.trunc(start)),
+			end: String(Math.trunc(end)),
+			"cache-id": String(Math.floor(Math.random() * 4294967296)),
+		});
+		const videoPath = `${relativePathname("vod/vod.mp4")}?${query}`;
+
+		/** @type {HTMLVideoElement} */
+		// @ts-ignore
+		const $video = htmlToElem(/* HTML */ `
+			<video
+				style="max-height: 100vh; min-width: 100%; min-height: 100%; object-fit: contain;"
+				disablePictureInPicture
+			>
+				<source src="${videoPath}" type="video/mp4" />
+			</video>
+		`);
+
+		/** @type {HTMLElement} */
+		// @ts-ignore
+		const $overlay = htmlToElem(/* HTML */ `
+			<div
+				class="js-multiplay-overlay absolute flex justify-center items-center w-full h-full text-color"
+				style="z-index: 3; top: 0; left: 0; background: rgb(0 0 0 / 60%); display: none;"
+			></div>
+		`);
+		const $badge = htmlToElem(/* HTML */ `
+			<span
+				class="js-multiplay-badge absolute px-1 text-color bg-color0"
+				style="z-index: 2; top: 0; left: 0;"
+			></span>
+		`);
+
+		// Per-tile controls allowed by the master-only posture: fullscreen
+		// toggle + per-monitor download anchor.
+		const timestamp = recordingId(monitorId, start).slice(0, 19);
+		const $download = htmlToElem(/* HTML */ `
+			<a
+				href="${videoPath}"
+				download="${monitorId}_${timestamp}.mp4"
+				class="p-1 bg-transparent"
+				style="z-index: 2;"
+			>
+				<img
+					class="icon-filter"
+					style="aspect-ratio: 1; height: calc(var(--scale) * 1.5rem);"
+					src="assets/icons/feather/download.svg"
+				/>
+			</a>
+		`);
+		const $fullscreen = htmlToElem(/* HTML */ `
+			<button class="p-1 bg-transparent" style="z-index: 2;">
+				<img
+					class="icon-filter"
+					style="aspect-ratio: 1; height: calc(var(--scale) * 1.5rem);"
+					src="assets/icons/feather/maximize.svg"
+				/>
+			</button>
+		`);
+
+		const $inner = htmlToElem(
+			/* HTML */ `
+				<div
+					class="relative flex justify-center items-center w-full"
+					style="max-height: 100vh; align-self: center;"
+				></div>
+			`,
+			[
+				$video,
+				$badge,
+				$overlay,
+				htmlToElem(
+					/* HTML */ `
+						<div
+							class="absolute flex"
+							style="z-index: 2; right: 0; bottom: 0;"
+						></div>
+					`,
+					[$download, $fullscreen],
+				),
+			],
+		);
+		const $wrapper = htmlToElem(`<div class="flex justify-center"></div>`, [$inner]);
+
+		/** @type {Tile} */
+		const tile = {
+			monitorId,
+			videoPath,
+			elem: $wrapper,
+			video: $video,
+			overlay: $overlay,
+			badge: $badge,
+			state: "loading",
+			marks: new Set(),
+			coverage: undefined,
+			coveragePromise: Promise.resolve(),
+		};
+
+		renderBadge(tile);
+
+		$fullscreen.addEventListener("click", () => {
+			$wrapper.classList.toggle("grid-fullscreen");
+		});
+
+		const $source = $video.querySelector("source");
+		if ($source !== null) {
+			$source.addEventListener("error", () => {
+				onStreamError(tile, true);
+			});
+		}
+		$video.addEventListener("error", () => {
+			const err = $video.error;
+			onStreamError(tile, err !== null && err !== undefined && err.code === 4);
+		});
+
+		$video.addEventListener("canplay", () => {
+			if (dead) {
+				return;
+			}
+			if (tile.state === "loading" || tile.state === "stalled") {
+				tile.state = "playing";
+			}
+		});
+		$video.addEventListener("waiting", () => {
+			if (dead || (tile.state !== "playing" && tile.state !== "gap")) {
+				return;
+			}
+			tile.state = "stalled";
+		});
+		$video.addEventListener("ended", () => {
+			if (!dead && (tile.state === "playing" || tile.state === "gap")) {
+				tile.state = "ended";
+			}
+		});
+
+		tile.coveragePromise = fetchCoverage(abort.signal, monitorId, start, end).then(
+			(recs) => {
+				if (!dead) {
+					tile.coverage = newCoverageMap(recs, start, end);
+				}
+				return recs;
+			},
+		);
+
+		return tile;
+	};
+
+	for (const monitorId of ids) {
+		const tile = newTile(monitorId);
+		tiles.push(tile);
+		elem.append(tile.elem);
+	}
+
+	/** Tiles backed by a vod stream — placeholder/error skipped. */
+	const vodBacked = () => {
+		return tiles.filter((t) => t.state !== "placeholder" && t.state !== "error");
+	};
+
+	const play = () => {
+		playing = true;
+		for (const tile of vodBacked()) {
+			if (tile.state === "ended") {
+				continue;
+			}
+			// Autoplay rejection (no user gesture yet) → session boots paused.
+			Promise.resolve(tile.video.play()).catch(() => {
+				playing = false;
+			});
+		}
+	};
+
+	const pause = () => {
+		playing = false;
+		for (const tile of vodBacked()) {
+			tile.video.pause();
+		}
+	};
+
+	/** @param {number} seconds */
+	const seek = (seconds) => {
+		const target = Math.max(0, Math.min(seconds, windowSpanSec));
+		for (const tile of vodBacked()) {
+			if (tile.state === "ended" && target >= windowSpanSec) {
+				continue;
+			}
+			tile.video.currentTime = target;
+			if (tile.state === "ended" && playing) {
+				// currentTime clears `ended` ⊥ `paused` — replay needed.
+				Promise.resolve(tile.video.play()).catch(() => {});
+			}
+			if (tile.state === "ended") {
+				tile.state = "playing";
+			}
+		}
+	};
+
+	const exitFullscreen = () => {
+		for (const tile of tiles) {
+			tile.elem.classList.remove("grid-fullscreen");
+		}
+	};
+
+	const reset = () => {
+		dead = true;
+		abort.abort();
+		abort = new AbortController();
+		for (const tile of tiles) {
+			tile.video.pause();
+			tile.video.removeAttribute("src");
+			tile.video.remove();
+		}
+	};
+
+	return {
+		elem,
+		play,
+		pause,
+		exitFullscreen,
+		seek,
+		reset,
+		testing: { tiles },
+	};
+}
