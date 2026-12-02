@@ -444,7 +444,7 @@ function init(uiData) {
 	});
 	const $mpStart = htmlToElem(/* HTML */ `
 		<button
-			class="js-mp-start m-2 p-1 text-1.5 text-color bg-color2 hover:bg-color3"
+			class="js-mp-start m-2 p-1 text-1.5 text-color bg-green hover:bg-green2"
 			style="width: calc(100% - var(--scale) * 1.6rem);"
 		>
 			Start multiplay
