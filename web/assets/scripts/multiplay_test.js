@@ -487,6 +487,27 @@ describe("master clock", () => {
 		return newMultiPlay(uiData, monitors, windowStart, windowEnd);
 	};
 
+	test("buffered-ahead band paints from video.buffered", async () => {
+		const s = newS();
+		await flush();
+		const t = s.testing.tiles[0];
+		const ranges = {
+			length: 1,
+			start: () => 4,
+			end: () => 40,
+		};
+		Object.defineProperty(t.video, "buffered", { value: ranges });
+		jest.advanceTimersByTime(500);
+		const band = t.elem.parentElement.parentElement.querySelector(
+			".js-multiplay-strips div[style*='255 255 255']",
+		);
+		expect(band).not.toBeNull();
+		// @ts-ignore
+		expect(band.style.left).toBe("0.111%");
+		// @ts-ignore
+		expect(band.style.width).toBe("1.000%");
+	});
+
 	describe("computeWindowEnd", () => {
 		const start = windowStart;
 		const hour = 3600 * NS_SECOND;
