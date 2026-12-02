@@ -765,7 +765,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 						htmlToElem(
 							`<div class="absolute" style="${spanStyle(
 								span,
-								"var(--color4)",
+								"var(--color-green2)",
 							)}"></div>`,
 						),
 					);
@@ -876,7 +876,7 @@ function newMultiPlay(uiData, monitorIds, start, end) {
 			const width = ((e0 - s0) / windowSpanSec) * 100;
 			spans.push(
 				htmlToElem(
-					`<div class="absolute" style="top: 0; height: 100%; background: rgb(255 255 255 / 22%); left: ${left.toFixed(
+					`<div class="absolute" style="top: 0; height: 100%; background: var(--color-green); left: ${left.toFixed(
 						3,
 					)}%; width: ${width.toFixed(3)}%;"></div>`,
 				),

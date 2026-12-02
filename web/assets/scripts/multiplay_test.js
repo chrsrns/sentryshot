@@ -499,7 +499,7 @@ describe("master clock", () => {
 		Object.defineProperty(t.video, "buffered", { value: ranges });
 		jest.advanceTimersByTime(500);
 		const band = t.elem.parentElement.parentElement.querySelector(
-			".js-multiplay-strips div[style*='255 255 255']",
+			".js-multiplay-strips div[style*='color-green']",
 		);
 		expect(band).not.toBeNull();
 		// @ts-ignore
