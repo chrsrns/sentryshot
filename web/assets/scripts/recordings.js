@@ -5,12 +5,21 @@
 import {
 	newMonitorNameByID,
 	getHashParam,
+	setHashParam,
 	removeEmptyValues,
 	relativePathname,
+	htmlToElem,
 } from "./libs/common.js";
 import { NS_MILLISECOND, newTime } from "./libs/time.js";
 import { newPlayer } from "./components/player.js";
-import { newOptionsMenu, newOptionsBtn } from "./components/optionsMenu.js";
+import {
+	newOptionsMenu,
+	newOptionsBtn,
+	newOptionsMenuBtn,
+	newDatePicker,
+} from "./components/optionsMenu.js";
+import { newModal } from "./components/modal.js";
+import { newMultiPlay, computeWindowEnd } from "./multiplay.js";
 
 /**
  * @typedef {import("./components/player.js").Player} Player
@@ -283,8 +292,233 @@ function init(uiData) {
 		minTime = newTime(uiData.timeOfOldestRecording / NS_MILLISECOND, uiData.tz);
 	}
 
+	// Multiplay mode.
+	/** @typedef {{elem: Element, reset: () => void, exitFullscreen: () => void}} MultiPlaySession */
+	/** @type {MultiPlaySession|undefined} */
+	let session;
+	/** @type {UnixNano|undefined} */
+	let mpStart;
+	const mpSpanNames = {
+		"10 minutes": 10 * 60 * 1000 * NS_MILLISECOND,
+		"30 minutes": 30 * 60 * 1000 * NS_MILLISECOND,
+		"1 hour": 60 * 60 * 1000 * NS_MILLISECOND,
+		"6 hours": 6 * 60 * 60 * 1000 * NS_MILLISECOND,
+		"12 hours": 12 * 60 * 60 * 1000 * NS_MILLISECOND,
+	};
+	let mpSpan = mpSpanNames["1 hour"];
+
+	const exitMultiplay = () => {
+		if (session === undefined) {
+			return;
+		}
+		session.reset();
+		session.elem.remove();
+		session = undefined;
+		$grid.style.display = "";
+		setHashParam("mp-start", "");
+		setHashParam("mp-span", "");
+	};
+
+	const enterMultiplay = () => {
+		if (session !== undefined) {
+			return;
+		}
+		const monitors = getHashParam("monitors")
+			.split(",")
+			.filter((m) => m !== "");
+		const now = Date.now() * NS_MILLISECOND;
+		const start = mpStart === undefined ? now - mpSpan : mpStart;
+		const end = computeWindowEnd(start, mpSpan, now);
+		const s =
+			end === undefined ? undefined : newMultiPlay(uiData, monitors, start, end);
+		if (s === undefined) {
+			console.warn("multiplay: select 1-4 monitors and a valid window");
+			return;
+		}
+		session = s;
+		viewer.exitFullscreen();
+		$grid.style.display = "none";
+		$grid.parentElement.append(session.elem);
+		setHashParam("mp-start", String(Math.trunc(start)));
+		setHashParam("mp-span", String(mpSpan));
+	};
+
+	// Composite multiplay modal, preset-first layout: camera chips,
+	// "play last" duration presets, a verbatim window readout, a
+	// collapsible calendar for a specific start time, and a Start CTA.
+	const mpSectionLabel = (text) => {
+		const el = htmlToElem(
+			`<span class="px-2 text-color" style="font-size: calc(var(--scale) * 1.3rem); opacity: 0.7;"></span>`,
+		);
+		el.textContent = text;
+		return el;
+	};
+	const $mpMonitorList = htmlToElem(
+		`<div class="js-mp-monitors flex px-2" style="flex-wrap: wrap; gap: 4px;"></div>`,
+	);
+
+	const $mpWindow = htmlToElem(
+		`<div class="js-mp-window m-2 p-1 bg-color0 text-color"></div>`,
+	);
+	const updateMpWindow = () => {
+		const now = Date.now() * NS_MILLISECOND;
+		const start = mpStart === undefined ? now - mpSpan : mpStart;
+		const end = computeWindowEnd(start, mpSpan, now);
+		if (end === undefined) {
+			$mpWindow.textContent = "Window: invalid range";
+			return;
+		}
+		const fmt = (ns) =>
+			newTime(ns / NS_MILLISECOND, uiData.tz)
+				.format()
+				.slice(0, 19);
+		const suffix = end === now ? " (ends at now)" : "";
+		$mpWindow.textContent = `Window: ${fmt(start)} → ${fmt(end)}${suffix}`;
+	};
+
+	const mpDatePicker = newDatePicker(
+		uiData.tz,
+		{
+			/** @param {UnixNano} date */
+			setDate(date) {
+				mpStart = date;
+				updateMpWindow();
+			},
+		},
+		uiData.flags.weekStartSunday,
+		minTime,
+	);
+	// The picker ships its own Apply/Reset pair; the modal auto-commits
+	// the picked time on Start instead.
+	mpDatePicker.testing.$apply.style.display = "none";
+	mpDatePicker.testing.$reset.style.display = "none";
+	/** @type {HTMLElement} */
+	// @ts-ignore
+	const $mpCalendar = mpDatePicker.elems[0];
+	$mpCalendar.style.display = "none";
+	let mpDateTouched = false;
+	for (const eventName of ["click", "change", "input"]) {
+		$mpCalendar.addEventListener(eventName, () => {
+			mpDateTouched = true;
+		});
+	}
+	const $mpSpecificTime = htmlToElem(
+		`<span class="js-mp-specific px-2 text-color" style="cursor: pointer; opacity: 0.85;"></span>`,
+	);
+	$mpSpecificTime.textContent = "▸ From a specific time…";
+	$mpSpecificTime.addEventListener("click", () => {
+		const hidden = $mpCalendar.style.display === "none";
+		$mpCalendar.style.display = hidden ? "" : "none";
+		$mpSpecificTime.textContent = hidden
+			? "▾ From a specific time…"
+			: "▸ From a specific time…";
+	});
+
+	const $mpDurationList = htmlToElem(
+		`<div class="js-mp-durations flex px-2" style="flex-wrap: wrap;"></div>`,
+	);
+	for (const name of Object.keys(mpSpanNames)) {
+		const $option = htmlToElem(
+			`<span data="${name}" class="js-option px-2 border text-1.5 border-color1 text-color"></span>`,
+		);
+		$option.textContent = name;
+		if (mpSpanNames[name] === mpSpan) {
+			$option.classList.add("modal-select-option-selected");
+		}
+		$mpDurationList.append($option);
+	}
+	$mpDurationList.addEventListener("click", (e) => {
+		const target = e.target;
+		if (!(target instanceof HTMLElement) || !target.classList.contains("js-option")) {
+			return;
+		}
+		for (const $option of $mpDurationList.querySelectorAll(".js-option")) {
+			$option.classList.remove("modal-select-option-selected");
+		}
+		target.classList.add("modal-select-option-selected");
+		const span = mpSpanNames[target.textContent];
+		if (span !== undefined) {
+			mpSpan = span;
+			updateMpWindow();
+		}
+	});
+	const $mpStart = htmlToElem(/* HTML */ `
+		<button
+			class="js-mp-start m-2 p-1 text-1.5 text-color bg-green hover:bg-green2"
+			style="width: calc(100% - var(--scale) * 1.6rem);"
+		>
+			Start multiplay
+		</button>
+	`);
+	const mpModal = newModal("Multiplay", [
+		mpSectionLabel("CAMERAS"),
+		$mpMonitorList,
+		mpSectionLabel("PLAY LAST"),
+		$mpDurationList,
+		$mpWindow,
+		$mpSpecificTime,
+		$mpCalendar,
+		$mpStart,
+	]);
+
+	let mpModalRendered = false;
+	const openMpModal = () => {
+		if (!mpModalRendered) {
+			document.body.append(mpModal.elem);
+			mpModalRendered = true;
+		}
+		// Rebuild the chips each open; pre-select the current `monitors`
+		// hash selection.
+		const selected = getHashParam("monitors").split(",");
+		$mpMonitorList.replaceChildren(
+			...Object.values(uiData.monitorsInfo).map((monitor) => {
+				const $chip = htmlToElem(
+					`<span class="js-mp-monitor js-option px-2 border text-1.5 border-color1 text-color" data="${monitor.id}"></span>`,
+				);
+				$chip.textContent = monitor.name;
+				if (selected.includes(monitor.id)) {
+					$chip.classList.add("modal-select-option-selected");
+				}
+				return $chip;
+			}),
+		);
+		updateMpWindow();
+		mpModal.open();
+	};
+
+	$mpMonitorList.addEventListener("click", (e) => {
+		const target = e.target;
+		if (target instanceof HTMLElement && target.classList.contains("js-mp-monitor")) {
+			target.classList.toggle("modal-select-option-selected");
+		}
+	});
+
+	$mpStart.addEventListener("click", () => {
+		if (mpDateTouched) {
+			mpDatePicker.apply();
+		}
+		const ids = [];
+		for (const $chip of $mpMonitorList.querySelectorAll(".js-mp-monitor")) {
+			if ($chip.classList.contains("modal-select-option-selected")) {
+				ids.push($chip.attributes["data"].value);
+			}
+		}
+		setHashParam("monitors", ids.join(","));
+		mpModal.close();
+		enterMultiplay();
+	});
+
+	const mpToggle = () => {
+		if (session === undefined) {
+			openMpModal();
+		} else {
+			exitMultiplay();
+		}
+	};
+
 	/** @type {Element[]} */
 	let buttons = [
+		newOptionsMenuBtn(mpToggle, "assets/icons/feather/film.svg"),
 		...newOptionsBtn.gridSize(viewer),
 		...newOptionsBtn.date(uiData.tz, viewer, uiData.flags.weekStartSunday, minTime)
 			.elems,
@@ -297,7 +531,19 @@ function init(uiData) {
 	}
 	const optionsMenu = newOptionsMenu(buttons);
 	document.getElementById("options-menu").replaceChildren(...optionsMenu.elems);
+
 	viewer.reset();
+
+	// Restore a multiplay session from shareable hash params.
+	const mpStartHash = Number(getHashParam("mp-start"));
+	if (mpStartHash > 0) {
+		mpStart = mpStartHash;
+		const span = Number(getHashParam("mp-span"));
+		if (span > 0) {
+			mpSpan = span;
+		}
+		enterMultiplay();
+	}
 
 	window.addEventListener("resize", viewer.lazyLoadRecordings);
 	// Lazy-load on rotation too — no resize event fires.
@@ -309,6 +555,9 @@ function init(uiData) {
 	window.addEventListener("keydown", (e) => {
 		if (e.key === "Escape") {
 			viewer.exitFullscreen();
+			if (session !== undefined) {
+				session.exitFullscreen();
+			}
 		}
 	});
 }
