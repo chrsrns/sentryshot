@@ -109,11 +109,14 @@
 		};
 	}
 
-	const pad: { vel: Axis; glyph: string; label: string }[] = [
+	// 3×3 grid — center cell is a spacer, not a button. Without it the
+	// eighth button wraps into the wrong row and the pad reads misaligned.
+	const pad: ({ vel: Axis; glyph: string; label: string } | null)[] = [
 		{ vel: { pan: -1, tilt: 1 }, glyph: "↖", label: "upleft" },
 		{ vel: { tilt: 1 }, glyph: "↑", label: "up" },
 		{ vel: { pan: 1, tilt: 1 }, glyph: "↗", label: "upright" },
 		{ vel: { pan: -1 }, glyph: "←", label: "left" },
+		null,
 		{ vel: { pan: 1 }, glyph: "→", label: "right" },
 		{ vel: { pan: -1, tilt: -1 }, glyph: "↙", label: "downleft" },
 		{ vel: { tilt: -1 }, glyph: "↓", label: "down" },
@@ -123,20 +126,24 @@
 
 <div class="ptz-panel">
 	<div class="ptz-pad" role="group" aria-label="direction pad">
-		{#each pad as { vel, glyph, label } (label)}
-			<button
-				type="button"
-				class="ptz-btn"
-				disabled={padDisabled}
-				aria-label={label}
-				onpointerdown={press(vel)}
-				onpointerup={stop}
-				onpointerleave={(e) => {
-					if (e.buttons !== 0) stop();
-				}}
-			>
-				{glyph}
-			</button>
+		{#each pad as cell, i (i)}
+			{#if cell === null}
+				<span class="ptz-spacer"></span>
+			{:else}
+				<button
+					type="button"
+					class="ptz-btn"
+					disabled={padDisabled}
+					aria-label={cell.label}
+					onpointerdown={press(cell.vel)}
+					onpointerup={stop}
+					onpointerleave={(e) => {
+						if (e.buttons !== 0) stop();
+					}}
+				>
+					{cell.glyph}
+				</button>
+			{/if}
 		{/each}
 	</div>
 	<div class="ptz-zoom">
