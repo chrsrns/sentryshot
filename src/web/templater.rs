@@ -12,6 +12,7 @@ pub struct Templater<'a> {
     monitor_manager: ArcMonitorManager,
     monitor_groups: ArcMonitorGroups,
     recdb: Arc<RecDb>,
+    plugin_names: Vec<String>,
     time_zone: String,
     flags: Flags,
 
@@ -26,6 +27,7 @@ impl<'a> Templater<'a> {
         monitor_groups: ArcMonitorGroups,
         recdb: Arc<RecDb>,
         templates: HashMap<&'a str, String>,
+        plugin_names: Vec<String>,
         time_zone: String,
         flags: Flags,
     ) -> Self {
@@ -39,6 +41,7 @@ impl<'a> Templater<'a> {
             monitor_manager,
             monitor_groups,
             recdb,
+            plugin_names,
             time_zone,
             flags,
             engine,
@@ -89,6 +92,11 @@ impl<'a> Templater<'a> {
             ui_data.insert(
                 "monitors".to_owned(),
                 serde_json::to_value(&self.monitor_manager.monitor_configs().await)
+                    .expect("serialization to never fail"),
+            );
+            ui_data.insert(
+                "plugins".to_owned(),
+                serde_json::to_value(&self.plugin_names)
                     .expect("serialization to never fail"),
             );
         };

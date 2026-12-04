@@ -13,7 +13,7 @@ use common::{
     monitor::{
         ArcMonitorHooks, ArcSource, ArcStreamer, CreateEventDbError, IMonitorManager,
         MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorImpl, MonitorInfo,
-        MonitorRestartError, MonitorSetAndRestartError, MonitorSetError, SourceConfig,
+        MonitorExpectation, MonitorRestartError, MonitorSetAndRestartError, MonitorSetError, SourceConfig,
     },
     time::Duration,
     write_file_atomic2,
@@ -156,7 +156,7 @@ pub enum InitializeMonitorManagerError {
 enum MonitorManagerRequest {
     Initialize((oneshot::Sender<Result<(), InitializeMonitorManagerError>>, InitializeRequest)),
     MonitorRestart((oneshot::Sender<Result<(), MonitorRestartError>>, MonitorId)),
-    MonitorSet((oneshot::Sender<Result<bool, MonitorSetError>>, MonitorConfig)),
+    MonitorSet((oneshot::Sender<Result<bool, MonitorSetError>>, MonitorConfig, MonitorExpectation)),
     MonitorSetAndRestart((oneshot::Sender<Result<bool, MonitorSetAndRestartError>>, MonitorConfig)),
     MonitorDelete((oneshot::Sender<Result<(), MonitorDeleteError>>, MonitorId)),
     MonitorsInfo(oneshot::Sender<HashMap<MonitorId, MonitorInfo>>),
@@ -259,9 +259,13 @@ impl IMonitorManager for MonitorManager {
         Some(rx.await.expect("actor should respond"))
     }
 
-    async fn monitor_set(&self, config: MonitorConfig) -> Option<Result<bool, MonitorSetError>> {
+    async fn monitor_set(
+        &self,
+        config: MonitorConfig,
+        expectation: MonitorExpectation,
+    ) -> Option<Result<bool, MonitorSetError>> {
         let (tx, rx) = oneshot::channel();
-        let req = MonitorManagerRequest::MonitorSet((tx, config));
+        let req = MonitorManagerRequest::MonitorSet((tx, config, expectation));
         if self.0.send(req).await.is_err() {
             // Cancelled.
             return None;
@@ -378,8 +382,8 @@ async fn run_monitor_manager(mut rx: mpsc::Receiver<MonitorManagerRequest>) {
             MonitorManagerRequest::MonitorRestart((res, monitor_id)) => {
                 _ = res.send(state.get().monitor_restart(&monitor_id).await);
             }
-            MonitorManagerRequest::MonitorSet((res, config)) => {
-                _ = res.send(state.get().monitor_set(config).await);
+            MonitorManagerRequest::MonitorSet((res, config, expectation)) => {
+                _ = res.send(state.get().monitor_set(config, expectation).await);
             }
             MonitorManagerRequest::MonitorSetAndRestart((res, config)) => {
                 _ = res.send(state.get().monitor_set_and_restart(config).await);
@@ -490,11 +494,25 @@ impl MonitorManagerState {
     pub async fn monitor_set(
         &mut self,
         mut config: MonitorConfig,
+        expectation: MonitorExpectation,
     ) -> Result<bool, MonitorSetError> {
         if !config.config().ptz.onvif_addr_ok() {
             return Err(MonitorSetError::InvalidPtzAddr);
         }
         let id = config.id().clone();
+
+        // Conditional-create/update check — inside the actor, atomic
+        // with the upsert below.
+        let exists = self.configs.contains_key(&id);
+        match expectation {
+            MonitorExpectation::Update if !exists => {
+                return Err(MonitorSetError::UpdateButMissing(id));
+            }
+            MonitorExpectation::Create if exists => {
+                return Err(MonitorSetError::CreateButExists(id));
+            }
+            _ => {}
+        }
 
         // The server owns capability marks — the FE form payload can
         // carry a stale copy from before a mid-session fault, so the
@@ -649,7 +667,7 @@ impl MonitorManagerState {
     ) -> Result<bool, MonitorSetAndRestartError> {
         use MonitorSetAndRestartError::*;
         let id = config.id().clone();
-        let created = self.monitor_set(config).await.map_err(Set)?;
+        let created = self.monitor_set(config, MonitorExpectation::None).await.map_err(Set)?;
         self.monitor_restart(&id).await.map_err(Restart)?;
         Ok(created)
     }
@@ -1076,7 +1094,7 @@ mod tests {
             }),
         );
 
-        let created = manager.monitor_set(config).await.unwrap().unwrap();
+        let created = manager.monitor_set(config, MonitorExpectation::None).await.unwrap().unwrap();
         assert!(created);
 
         let new = &m_id("new");
@@ -1132,7 +1150,7 @@ mod tests {
             }),
         );
 
-        let created = manager.monitor_set(config).await.unwrap().unwrap();
+        let created = manager.monitor_set(config, MonitorExpectation::None).await.unwrap().unwrap();
         assert!(!created);
 
         let config = manager.monitor_config(one.clone()).await.unwrap().unwrap();
@@ -1143,6 +1161,115 @@ mod tests {
         let saved_config = read_config(config_dir.join("1.json"));
         assert_eq!(manager.monitor_configs().await.unwrap()[&one], saved_config);
 
+        stop_manager(token, tracker).await;
+    }
+
+    fn expect_test_config(id: &str) -> MonitorConfig {
+        MonitorConfig::new(
+            Config {
+                id: m_id(id),
+                name: name(id),
+                enable: false,
+                source: SelectedSource::Rtsp,
+                always_record: false,
+                video_length: 0.0,
+                ptz: PtzConfig::default(),
+                audio: common::monitor::AudioConfig::default(),
+            },
+            SourceConfig::Rtsp(SourceRtspConfig {
+                protocol: Protocol::Tcp,
+                main_stream: "rtsp://x1".parse().unwrap(),
+                sub_stream: None,
+            }),
+            json!({
+                "id": id,
+                "name": id,
+                "enable": false,
+                "source": "rtsp",
+                "sourcertsp": {
+                    "protocol": "tcp",
+                    "mainStream": "rtsp://x1",
+                },
+                "alwaysRecord": false,
+                "videoLength": 0,
+            }),
+        )
+    }
+
+    #[tokio::test]
+    async fn test_monitor_set_expect_update_on_existing_ok() {
+        let (token, tracker, _temp_dir, _, manager) = new_test_manager().await;
+        let created = manager
+            .monitor_set(expect_test_config("1"), MonitorExpectation::Update)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!created);
+        stop_manager(token, tracker).await;
+    }
+
+    #[tokio::test]
+    async fn test_monitor_set_expect_update_on_missing_conflicts() {
+        let (token, tracker, _temp_dir, config_dir, manager) = new_test_manager().await;
+        let result = manager
+            .monitor_set(expect_test_config("ghost"), MonitorExpectation::Update)
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            Err(MonitorSetError::UpdateButMissing(_))
+        ));
+        // Nothing persisted.
+        assert!(!config_dir.join("ghost.json").exists());
+        stop_manager(token, tracker).await;
+    }
+
+    #[tokio::test]
+    async fn test_monitor_set_expect_create_on_new_ok() {
+        let (token, tracker, _temp_dir, _, manager) = new_test_manager().await;
+        let created = manager
+            .monitor_set(expect_test_config("newbie"), MonitorExpectation::Create)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(created);
+        stop_manager(token, tracker).await;
+    }
+
+    #[tokio::test]
+    async fn test_monitor_set_expect_create_on_existing_conflicts() {
+        let (token, tracker, _temp_dir, _, manager) = new_test_manager().await;
+        let result = manager
+            .monitor_set(expect_test_config("1"), MonitorExpectation::Create)
+            .await
+            .unwrap();
+        assert!(matches!(
+            result,
+            Err(MonitorSetError::CreateButExists(_))
+        ));
+        // Existing config untouched.
+        let config = manager.monitor_config(m_id("1")).await.unwrap().unwrap();
+        assert_eq!(&name("one"), config.name());
+        stop_manager(token, tracker).await;
+    }
+
+    #[tokio::test]
+    async fn test_monitor_set_expect_none_legacy_upsert() {
+        let (token, tracker, _temp_dir, _, manager) = new_test_manager().await;
+        // Creates when missing.
+        let created = manager
+            .monitor_set(expect_test_config("legacynew"), MonitorExpectation::None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(created);
+        // Updates when present.
+        let created = manager
+            .monitor_set(expect_test_config("legacynew"), MonitorExpectation::None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!created);
         stop_manager(token, tracker).await;
     }
 
@@ -1224,7 +1351,7 @@ mod tests {
         );
 
         assert!(matches!(
-            manager.monitor_set(config).await.unwrap(),
+            manager.monitor_set(config, MonitorExpectation::None).await.unwrap(),
             Err(MonitorSetError::InvalidPtzAddr)
         ));
 
@@ -1249,7 +1376,7 @@ mod tests {
 
         // Ordinary save — same endpoint surface → marks preserved.
         manager
-            .monitor_set(serde_json::from_value(base()).unwrap())
+            .monitor_set(serde_json::from_value(base()).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1259,7 +1386,7 @@ mod tests {
         let mut changed = base();
         changed["sourcertsp"]["mainStream"] = json!("rtsp://x2");
         manager
-            .monitor_set(serde_json::from_value(changed).unwrap())
+            .monitor_set(serde_json::from_value(changed).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1269,14 +1396,14 @@ mod tests {
         let mut marks = base();
         marks["sourcertsp"]["mainStream"] = json!("rtsp://x2");
         manager
-            .monitor_set(serde_json::from_value(marks).unwrap())
+            .monitor_set(serde_json::from_value(marks).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let mut addr = base();
         addr["sourcertsp"]["mainStream"] = json!("rtsp://x2");
         addr["ptz"]["onvifAddr"] = json!("http://other:8899/onvif/device_service");
         manager
-            .monitor_set(serde_json::from_value(addr).unwrap())
+            .monitor_set(serde_json::from_value(addr).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1302,7 +1429,7 @@ mod tests {
         };
 
         manager
-            .monitor_set(serde_json::from_value(base()).unwrap())
+            .monitor_set(serde_json::from_value(base()).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
 
@@ -1311,7 +1438,7 @@ mod tests {
         let mut stale = base();
         stale["ptz"]["unsupported"] = json!(["getPresets"]);
         manager
-            .monitor_set(serde_json::from_value(stale).unwrap())
+            .monitor_set(serde_json::from_value(stale).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1321,7 +1448,7 @@ mod tests {
         let mut bare = base();
         bare["ptz"].as_object_mut().unwrap().remove("unsupported");
         manager
-            .monitor_set(serde_json::from_value(bare).unwrap())
+            .monitor_set(serde_json::from_value(bare).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1347,7 +1474,7 @@ mod tests {
         };
 
         manager
-            .monitor_set(serde_json::from_value(base()).unwrap())
+            .monitor_set(serde_json::from_value(base()).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
 
@@ -1357,7 +1484,7 @@ mod tests {
         changed["ptz"]["unsupported"] = json!([]);
         changed["sourcertsp"]["mainStream"] = json!("rtsp://x2");
         manager
-            .monitor_set(serde_json::from_value(changed).unwrap())
+            .monitor_set(serde_json::from_value(changed).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1380,7 +1507,7 @@ mod tests {
         };
 
         manager
-            .monitor_set(serde_json::from_value(base()).unwrap())
+            .monitor_set(serde_json::from_value(base()).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
 
@@ -1389,7 +1516,7 @@ mod tests {
         let mut bare = base();
         bare.as_object_mut().unwrap().remove("audio");
         manager
-            .monitor_set(serde_json::from_value(bare).unwrap())
+            .monitor_set(serde_json::from_value(bare).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1399,7 +1526,7 @@ mod tests {
         let mut changed = base();
         changed["sourcertsp"]["mainStream"] = json!("rtsp://x2");
         manager
-            .monitor_set(serde_json::from_value(changed).unwrap())
+            .monitor_set(serde_json::from_value(changed).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let got = manager.monitor_config(m_id("cam")).await.unwrap().unwrap();
@@ -1525,7 +1652,7 @@ mod tests {
                 "videoLength": 0.0,
             }),
         );
-        manager.monitor_set(config).await.unwrap().unwrap();
+        manager.monitor_set(config, MonitorExpectation::None).await.unwrap().unwrap();
 
         // Existing monitor restarts cleanly.
         manager.monitor_restart(m_id("r1")).await.unwrap().unwrap();
@@ -1681,7 +1808,7 @@ mod tests {
             })
         };
         manager
-            .monitor_set(serde_json::from_value(base()).unwrap())
+            .monitor_set(serde_json::from_value(base()).unwrap(), MonitorExpectation::None)
             .await
             .unwrap().unwrap();
         let id = m_id("cam");

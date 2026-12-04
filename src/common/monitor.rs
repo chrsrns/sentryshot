@@ -548,6 +548,23 @@ pub enum MonitorSetError {
 
     #[error("invalid ptz onvifAddr — empty or absolute http URL without userinfo/query/fragment")]
     InvalidPtzAddr,
+
+    #[error("expected existing monitor, but '{0}' does not exist")]
+    UpdateButMissing(MonitorId),
+
+    #[error("expected new monitor, but '{0}' already exists")]
+    CreateButExists(MonitorId),
+}
+
+// Conditional-create/update expectation for monitor_set. `None` is the
+// legacy upsert. The check runs inside the monitor manager actor so it
+// is atomic with the upsert itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MonitorExpectation {
+    #[default]
+    None,
+    Update,
+    Create,
 }
 
 #[derive(Debug, Error)]
@@ -622,7 +639,11 @@ pub trait IMonitorManager {
         monitor_id: MonitorId,
     ) -> Option<Result<(), MonitorRestartError>>;
 
-    async fn monitor_set(&self, config: MonitorConfig) -> Option<Result<bool, MonitorSetError>>;
+    async fn monitor_set(
+        &self,
+        config: MonitorConfig,
+        expectation: MonitorExpectation,
+    ) -> Option<Result<bool, MonitorSetError>>;
     async fn monitor_set_and_restart(
         &self,
         config: MonitorConfig,

@@ -3,6 +3,13 @@ use std::{borrow::Cow, collections::HashMap};
 #[allow(clippy::implicit_hasher)]
 pub fn minify(files: &mut HashMap<String, Cow<'static, [u8]>>) {
     for (name, file) in files.iter_mut() {
+        // dist/ artifacts are vite toolchain output — already minified
+        // at build time, and the hand-rolled comment stripper below is
+        // regex-literal-unaware: a `/` followed by `/` or `*` inside a
+        // regex is misread as a comment start and eats code.
+        if name.starts_with("dist/") {
+            continue;
+        }
         if std::path::Path::new(name)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("js"))

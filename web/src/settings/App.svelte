@@ -1,0 +1,99 @@
+<script lang="ts">
+	// Settings page shell — top-level tabs Monitors | Groups | Accounts.
+	// Admin-gated: non-admin renders a notice, never a partial UI.
+	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
+	import { newApiClient } from "../lib/api/client";
+	import MonitorsTab from "./MonitorsTab.svelte";
+	import ScanWizard from "./ScanWizard.svelte";
+	import GroupsTab from "./GroupsTab.svelte";
+	import AccountsTab from "./AccountsTab.svelte";
+	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
+	import { checkNavigation } from "../lib/navigation-guard.svelte";
+	import { pushToast } from "../lib/toasts.svelte";
+	import Toasts from "../lib/components/Toasts.svelte";
+
+	type Tab = "monitors" | "groups" | "accounts";
+	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
+	let tab = $state<Tab>("monitors");
+	let selectedMonitor = $state<string | undefined>(undefined);
+
+	const isAdmin = $derived(uiDataStore.data?.isAdmin ?? false);
+
+	let wizardOpen = $state(false);
+	let rescanTarget = $state<string | undefined>(undefined);
+
+	let pendingTab = $state<Tab | undefined>(undefined);
+
+	function tryTabSwitch(t: Tab) {
+		if (t === tab) return;
+		const decision = checkNavigation();
+		if (decision === "allow") {
+			tab = t;
+		} else if (decision === "blocked-saving") {
+			pushToast("error", "save in flight — wait for it to finish");
+		} else {
+			pendingTab = t;
+		}
+	}
+
+	function addMonitor() {
+		selectedMonitor = undefined;
+		rescanTarget = undefined;
+		wizardOpen = true;
+	}
+
+	async function oncreated(id: string) {
+		// Reload monitors so the new one appears in the list — and only
+		// select once the store actually holds it. Selecting first mounts
+		// the form on an undefined monitor (snapshot JSON.parse crash).
+		const res = await client.get<Record<string, never>>("api/monitors");
+		if (res.ok) monitorsStore.monitors = res.data;
+		if (monitorsStore.monitors[id] !== undefined) {
+			selectedMonitor = id;
+		}
+	}
+</script>
+
+{#if !isAdmin}
+	<div class="admin-required">settings require an admin account</div>
+{:else}
+<div class="settings-app">
+	<nav class="settings-tabs" aria-label="settings categories">
+		{#each ["monitors", "groups", "accounts"] as const as t (t)}
+			<button
+				type="button"
+				class="settings-tab"
+				class:tab-active={tab === t}
+				onclick={() => tryTabSwitch(t)}
+			>
+				{t}
+			</button>
+		{/each}
+	</nav>
+	{#if tab === "monitors"}
+		<MonitorsTab bind:selected={selectedMonitor} onadd={addMonitor} />
+	{:else if tab === "groups"}
+		<GroupsTab />
+	{:else}
+		<AccountsTab />
+	{/if}
+	{#if pendingTab !== undefined}
+		<ConfirmNavigation
+			ondiscard={() => {
+				tab = pendingTab!;
+				pendingTab = undefined;
+			}}
+			onstay={() => (pendingTab = undefined)}
+		/>
+	{/if}
+	{#if wizardOpen}
+		<ScanWizard
+			mode={rescanTarget === undefined ? "create" : "rescan"}
+			monitorId={rescanTarget}
+			onclose={() => (wizardOpen = false)}
+			{oncreated}
+		/>
+	{/if}
+	<Toasts />
+</div>
+{/if}

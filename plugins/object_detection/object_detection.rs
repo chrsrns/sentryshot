@@ -12,7 +12,8 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, uri::InvalidUri},
     response::{IntoResponse, Response},
-    routing::patch,
+    Json,
+    routing::{get, patch},
 };
 use common::{
     ArcLogger, ArcMsgLogger, Detection, Detections, DynEnvConfig, DynError, Event, LogEntry,
@@ -30,7 +31,7 @@ use http_body_util::BodyExt;
 use plugin::{
     Application, Plugin, PreLoadPlugin,
     object_detection::{ArcDetector, DetectorName},
-    types::{Assets, Router},
+    types::Router,
 };
 use sentryshot_convert::{
     ConvertError, Frame, NewConverterError, PixelFormat, PixelFormatConverter,
@@ -39,9 +40,7 @@ use sentryshot_filter::{CropError, PadError, crop, pad};
 use sentryshot_scale::{CreateScalerError, Scaler, ScalerError};
 use sentryshot_util::ImageCopyToBufferError;
 use serde_json::Value;
-use std::{
-    borrow::Cow,
-    ffi::c_char,
+use std::{    ffi::c_char,
     future::Future,
     num::{NonZeroU16, NonZeroU32, TryFromIntError},
     sync::Arc,
@@ -136,29 +135,8 @@ impl ObjectDetectionPlugin {
     }
 }
 
-const TFLITE_MJS_FILE: &[u8] = include_bytes!("./js/objectDetection.js");
-
 #[async_trait]
 impl Plugin for ObjectDetectionPlugin {
-    fn edit_assets(&self, assets: &mut Assets) {
-        let detectors = self.detector_manager.detectors();
-        let detectors_json = serde_json::to_string_pretty(detectors).expect("infallible");
-
-        let js = assets["scripts/settings.js"].to_vec();
-        *assets.get_mut("scripts/settings.js").expect("exist") = Cow::Owned(modify_settings_js(js));
-
-        assets.insert(
-            "scripts/objectDetection.js".to_owned(),
-            Cow::Owned(
-                String::from_utf8(TFLITE_MJS_FILE.to_owned())
-                    .expect("js file should be valid utf8")
-                    .replace("$detectorsJSON", &detectors_json)
-                    .as_bytes()
-                    .to_owned(),
-            ),
-        );
-    }
-
     async fn on_monitor_start(&self, token: CancellationToken, monitor: ArcMonitor) {
         let msg_logger = Arc::new(ObjectDetectionMsgLogger {
             logger: self.logger.clone(),
@@ -175,6 +153,9 @@ impl Plugin for ObjectDetectionPlugin {
             logger: self.logger.clone(),
             monitor_manager: self.monitor_manager.clone(),
         };
+        let detectors = Arc::new(
+            serde_json::to_value(self.detector_manager.detectors()).expect("detectors serialize"),
+        );
         router
             .route_admin(
                 "/api/monitor/{id}/object-detection/enable",
@@ -183,6 +164,10 @@ impl Plugin for ObjectDetectionPlugin {
             .route_admin(
                 "/api/monitor/{id}/object-detection/disable",
                 patch(disable_handler).with_state(state),
+            )
+            .route_admin(
+                "/api/object-detection/detectors",
+                get(detectors_handler).with_state(detectors),
             )
     }
 
@@ -707,19 +692,6 @@ fn parse_detections(
     Ok(parsed)
 }
 
-fn modify_settings_js(tpl: Vec<u8>) -> Vec<u8> {
-    const IMPORT_STATEMENT: &str = "import { objectDetection } from \"./objectDetection.js\";";
-    const TARGET: &str = "/* SETTINGS_LAST_MONITOR_FIELD */";
-
-    let tpl = String::from_utf8(tpl).expect("template should be valid utf8");
-    let tpl = tpl.replace(
-        TARGET,
-        &("monitorFields.objectDetection = objectDetection(getMonitorId);\n".to_owned() + TARGET),
-    );
-    let tpl = IMPORT_STATEMENT.to_owned() + &tpl;
-    tpl.as_bytes().to_owned()
-}
-
 struct ObjectDetectionMsgLogger {
     logger: ArcLogger,
     monitor_id: MonitorId,
@@ -849,6 +821,14 @@ impl Fetcher for Fetch {
 struct HandlerState {
     logger: ArcLogger,
     monitor_manager: ArcMonitorManager,
+}
+
+// Detector list endpoint — the configuration is static once the plugin
+// loads, so the handler serves an Arc snapshot taken at route time.
+// Replaces the `$detectorsJSON` asset-text injection: the section
+// fetches when active instead of the server rewriting asset bytes.
+async fn detectors_handler(State(detectors): State<Arc<serde_json::Value>>) -> Response {
+    Json(detectors.as_ref().clone()).into_response()
 }
 
 async fn enable_handler(
@@ -1194,8 +1174,8 @@ mod tests {
     // --- enable/disable handlers ---
 
     use common::monitor::{
-        IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorInfo,
-        MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
+        IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorExpectation,
+        MonitorInfo, MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
     };
 
     struct StubManager {
@@ -1215,6 +1195,7 @@ mod tests {
         async fn monitor_set(
             &self,
             _config: MonitorConfig,
+            _expectation: MonitorExpectation,
         ) -> Option<Result<bool, MonitorSetError>> {
             unimplemented!()
         }
@@ -1289,6 +1270,13 @@ mod tests {
     }
 
     #[tokio::test]
+    #[tokio::test]
+    async fn test_detectors_handler_serves_snapshot() {
+        let detectors = std::sync::Arc::new(serde_json::json!({"cpu": {"width": 300}}));
+        let resp = detectors_handler(State(detectors)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
     async fn test_enable_handler() {
         // Monitor not found.
         let state = handler_state(None, 0);

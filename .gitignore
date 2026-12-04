@@ -14,3 +14,7 @@
 *.swp
 *.backup
 /.vscode
+/web/assets/dist
+
+# svelte lane tooling
+web/src/node_modules/

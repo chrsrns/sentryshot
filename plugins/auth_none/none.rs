@@ -6,6 +6,7 @@ use argon2::{
 };
 use async_trait::async_trait;
 use common::{
+    AccountExpectation,
     Account, AccountId, AccountObfuscated, AccountSetRequest, AccountsMap, ArcAuth, ArcLogger,
     AuthAccountDeleteError, AuthAccountSetError, AuthSaveToFileError, AuthenticatedUser,
     Authenticator, LogSource, ValidateResponse, write_file_atomic2,
@@ -132,10 +133,28 @@ impl Authenticator for NoneAuth {
     }
 
     // Set account details.
-    async fn account_set(&self, req: AccountSetRequest) -> Result<bool, AuthAccountSetError> {
+    async fn account_set(
+        &self,
+        req: AccountSetRequest,
+        expectation: AccountExpectation,
+    ) -> Result<bool, AuthAccountSetError> {
         use AuthAccountSetError::*;
 
         let data_guard = &mut self.data.lock().await;
+
+        // Conditional-create/update check — inside the plugin lock,
+        // atomic with the write below.
+        let exists = data_guard.accounts.contains_key(&req.id);
+        match expectation {
+            AccountExpectation::Update if !exists => {
+                return Err(UpdateButMissing(req.id));
+            }
+            AccountExpectation::Create if exists => {
+                return Err(CreateButExists(req.id));
+            }
+            _ => {}
+        }
+
         let created = if let Some(accont) = data_guard.accounts.get_mut(&req.id) {
             // Update existing account.
             accont.id = req.id;
@@ -243,7 +262,7 @@ fn gen_token() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::{AccountId, DummyLogger, Username};
+    use common::{AccountExpectation, AccountId, DummyLogger, Username};
     use pretty_assertions::assert_eq;
     use std::fs::File;
     use tempfile::{TempDir, tempdir};
@@ -352,7 +371,7 @@ mod tests {
             plain_password: None,
             is_admin: true,
         };
-        assert_eq!(false, auth.account_set(req.clone()).await.unwrap());
+        assert_eq!(false, auth.account_set(req.clone(), AccountExpectation::None).await.unwrap());
         let account = auth
             .data
             .lock()
@@ -373,12 +392,15 @@ mod tests {
 
         // Missing password.
         let err = auth
-            .account_set(AccountSetRequest {
-                id: id("xxxxxxxxxxxxxxxx"),
-                username: name("admin"),
-                plain_password: None,
-                is_admin: false,
-            })
+            .account_set(
+                AccountSetRequest {
+                    id: id("xxxxxxxxxxxxxxxx"),
+                    username: name("admin"),
+                    plain_password: None,
+                    is_admin: false,
+                },
+                AccountExpectation::None,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AuthAccountSetError::PasswordMissing()));

@@ -2,9 +2,9 @@
 
 use async_trait::async_trait;
 use common::{ArcLogger, LogEntry, LogLevel, monitor::MonitorConfig};
-use plugin::{Application, Plugin, types::Assets};
+use plugin::{Application, Plugin};
 use sentryshot_scale::{Frame, Scaler};
-use std::{borrow::Cow, ffi::c_char, num::NonZeroU16, sync::Arc};
+use std::{ffi::c_char, num::NonZeroU16, sync::Arc};
 
 #[unsafe(no_mangle)]
 pub extern "C" fn version() -> *const c_char {
@@ -22,12 +22,6 @@ struct ThumbScalePlugin {
 }
 #[async_trait]
 impl Plugin for ThumbScalePlugin {
-    #[allow(clippy::unwrap_used)]
-    fn edit_assets(&self, assets: &mut Assets) {
-        let js = assets["scripts/settings.js"].to_vec();
-        *assets.get_mut("scripts/settings.js").unwrap() = Cow::Owned(modify_settings_js(js));
-    }
-
     #[allow(clippy::unwrap_used)]
     fn on_thumb_save(&self, config: &MonitorConfig, frame: Frame) -> Frame {
         let log = |level: LogLevel, msg: &str| {
@@ -93,17 +87,3 @@ impl Plugin for ThumbScalePlugin {
     }
 }
 
-fn modify_settings_js(tpl: Vec<u8>) -> Vec<u8> {
-    const TARGET: &str = "/* SETTINGS_LAST_MONITOR_FIELD */";
-    const JAVASCRIPT: &str = "
-		monitorFields.thumbScale = fieldTemplate.select(
-			\"Thumbnail scale\",
-			[\"full\", \"half\", \"third\", \"quarter\", \"sixth\", \"eighth\"],
-			\"full\",
-		);
-    ";
-
-    let tpl = String::from_utf8(tpl).expect("template should be valid utf8");
-    let tpl = tpl.replace(TARGET, &(JAVASCRIPT.to_owned() + TARGET));
-    tpl.as_bytes().to_owned()
-}

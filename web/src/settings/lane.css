@@ -1,0 +1,901 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* Svelte settings lane — layout + component styles against the global
+   palette vars from style.css. Injected as a <style> element at boot
+   so the single-file bundle carries it. */
+
+/* --- catch-all base: no control ever falls back to browser-default white.
+   :where() keeps zero specificity so every class rule below wins. --- */
+
+.settings-app :where(button) {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.settings-app :where(button):hover:not(:disabled) { background: var(--color3); }
+
+.settings-app :where(button):disabled { opacity: 0.45; cursor: not-allowed; }
+
+.settings-app :where(input[type="text"], input[type="password"], input[type="number"], select) {
+	padding: 0.35rem 0.5rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
+/* --- shell --- */
+
+.settings-tabs {
+	display: flex;
+	gap: 0.25rem;
+	padding: 0.5rem 1rem 0;
+	border-bottom: 1px solid var(--color2);
+	background: var(--color0);
+}
+
+.settings-tab {
+	padding: 0.45rem 1rem;
+	background: none;
+	border: none;
+	border-bottom: 2px solid transparent;
+	color: var(--color-text);
+	opacity: 0.65;
+	cursor: pointer;
+	font: inherit;
+	text-transform: capitalize;
+}
+
+.settings-tab:hover { opacity: 0.9; }
+
+.settings-tab.tab-active {
+	opacity: 1;
+	border-bottom-color: var(--color-green);
+}
+
+.admin-required {
+	padding: 2rem;
+	color: var(--color-red);
+}
+
+/* --- master-detail layout --- */
+
+.master-detail {
+	display: grid;
+	grid-template-columns: minmax(220px, 300px) 1fr;
+	gap: 1rem;
+	padding: 1rem;
+	height: calc(100vh - 6rem);
+	box-sizing: border-box;
+}
+
+.master-pane {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	background: var(--color1);
+	overflow: hidden;
+}
+
+.master-toolbar {
+	display: flex;
+	gap: 0.4rem;
+	padding: 0.5rem;
+	border-bottom: 1px solid var(--color2);
+}
+
+.master-toolbar input {
+	flex: 1;
+	min-width: 0;
+	padding: 0.35rem 0.5rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
+.master-list {
+	flex: 1;
+	overflow-y: auto;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.master-row {
+	width: 100%;
+	display: flex;
+	flex-direction: column;
+	gap: 0.15rem;
+	padding: 0.55rem 0.75rem;
+	background: none;
+	border: none;
+	border-bottom: 1px solid var(--color2);
+	color: var(--color-text);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+
+.master-row:hover { background: var(--color2); }
+
+.master-row.row-selected { background: var(--color3); }
+
+.row-name { font-weight: 600; }
+
+.row-badges {
+	display: flex;
+	gap: 0.3rem;
+	flex-wrap: wrap;
+}
+
+.badge {
+	font-size: 0.72rem;
+	padding: 0.05rem 0.45rem;
+	border-radius: 999px;
+	border: 1px solid var(--color3);
+	color: var(--color-text);
+	opacity: 1;
+	font-family: var(--default-mono-font-family);
+}
+
+.badge-disabled { color: var(--color-red); border-color: var(--color-red); }
+.badge-codec { color: hsl(120deg 55% 65%); border-color: var(--color-green); }
+.badge-sub { opacity: 0.85; }
+.badge-admin { color: var(--color-orange); border-color: var(--color-orange); }
+
+.detail-pane {
+	overflow-y: auto;
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	background: var(--color1);
+	padding: 1rem;
+}
+
+.detail-empty {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	height: 100%;
+	opacity: 0.8;
+}
+
+/* --- form fields --- */
+
+.form-field {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin-bottom: 0.75rem;
+}
+
+.form-label {
+	font-size: 0.8rem;
+	opacity: 0.95;
+	text-transform: uppercase;
+	letter-spacing: 0.05em;
+}
+
+.form-field input[type="text"],
+.form-field input[type="password"],
+.form-field input[type="number"],
+.form-field select,
+.detail-pane input[type="text"],
+.detail-pane input[type="password"],
+.detail-pane input[type="number"],
+.detail-pane select {
+	padding: 0.4rem 0.55rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
+.form-field input:focus-visible,
+.detail-pane input:focus-visible,
+.detail-pane select:focus-visible {
+	outline: 1px solid var(--color-green);
+	border-color: var(--color-green);
+}
+
+.form-field input:disabled,
+.detail-pane input:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+.form-field-error input,
+.form-field-error select { border-color: var(--color-red); }
+
+.form-error {
+	font-size: 0.8rem;
+	color: var(--color-red);
+}
+
+.error-summary {
+	margin-bottom: 1rem;
+	padding: 0.6rem 0.8rem;
+	border: 1px solid var(--color-red);
+	border-radius: var(--radius-md);
+	background: var(--color0);
+}
+
+.error-summary ul { margin: 0.3rem 0 0; padding-left: 1.2rem; }
+
+.error-summary-link {
+	background: none;
+	border: none;
+	padding: 0;
+	color: var(--color-red);
+	font: inherit;
+	cursor: pointer;
+	text-decoration: underline;
+}
+
+/* --- collapsible sections --- */
+
+.collapsible-section {
+	margin-bottom: 0.75rem;
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	overflow: hidden;
+}
+
+.section-header {
+	width: 100%;
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.6rem 0.8rem;
+	background: var(--color2);
+	border: none;
+	color: var(--color-text);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+	text-align: left;
+}
+
+.section-caret { opacity: 0.6; font-size: 0.8rem; }
+
+.section-body { padding: 0.8rem; }
+
+/* --- dirty bar --- */
+
+.dirty-bar {
+	position: sticky;
+	bottom: 0;
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	padding: 0.6rem 0.8rem;
+	margin-top: 1rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	z-index: 10;
+}
+
+.dirty-count { opacity: 1; font-size: 0.9rem; flex: 1; }
+
+.dirty-save,
+.confirm-create,
+.confirm-patch {
+	padding: 0.4rem 0.9rem;
+	background: var(--color-green);
+	border: none;
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.dirty-save:disabled { opacity: 0.4; cursor: not-allowed; }
+
+.dirty-discard {
+	padding: 0.4rem 0.9rem;
+	background: none;
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.form-locked { opacity: 0.7; pointer-events: none; }
+
+/* --- buttons generic --- */
+
+.detail-pane button,
+.modal-panel button {
+	font: inherit;
+}
+
+.monitor-add, .account-add, .group-add, .rescan-monitor, .retry-restart,
+.use-camera, .scan-cancel, .wizard-back, .manual-entry {
+	padding: 0.35rem 0.7rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	cursor: pointer;
+}
+
+.delete-monitor, .confirm-discard, .wizard-confirm-discard {
+	padding: 0.4rem 0.9rem;
+	background: none;
+	border: 1px solid var(--color-red);
+	border-radius: var(--radius-md);
+	color: var(--color-red);
+	cursor: pointer;
+}
+
+.delete-confirm { color: var(--color-red); font-size: 0.9rem; }
+
+.form-footer {
+	display: flex;
+	gap: 0.6rem;
+	align-items: center;
+	margin-top: 1rem;
+}
+
+/* --- toasts --- */
+
+.toast-stack {
+	position: fixed;
+	bottom: 1rem;
+	right: 1rem;
+	display: flex;
+	flex-direction: column;
+	gap: 0.5rem;
+	z-index: 1000;
+}
+
+.toast {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 0.6rem;
+	padding: 0.6rem 1rem;
+	border-radius: var(--radius-md);
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	color: var(--color-text);
+	max-width: 24rem;
+}
+
+.toast-success { border-color: var(--color-green); }
+.toast-error { border-color: var(--color-red); }
+
+/* --- modal --- */
+
+.modal-backdrop {
+	position: fixed;
+	inset: 0;
+	background: hsl(0deg 0% 0% / 60%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	z-index: 500;
+}
+
+.modal-panel {
+	background: var(--color1);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-lg);
+	width: min(44rem, 90vw);
+	max-height: 85vh;
+	display: flex;
+	flex-direction: column;
+}
+
+.modal-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0.7rem 1rem;
+	border-bottom: 1px solid var(--color2);
+	font-weight: 600;
+}
+
+.modal-close {
+	background: none;
+	border: none;
+	color: var(--color-text);
+	font-size: 1.1rem;
+	cursor: pointer;
+}
+
+.modal-body { padding: 1rem; overflow-y: auto; }
+
+/* --- confirm navigation --- */
+
+.confirm-nav-backdrop {
+	position: fixed;
+	inset: 0;
+	background: hsl(0deg 0% 0% / 60%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	z-index: 600;
+}
+
+.confirm-nav {
+	background: var(--color1);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-lg);
+	padding: 1.2rem;
+	width: min(24rem, 90vw);
+}
+
+.confirm-nav-actions {
+	display: flex;
+	gap: 0.6rem;
+	margin-top: 0.8rem;
+}
+
+.confirm-stay, .wizard-confirm-stay {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	cursor: pointer;
+}
+
+/* --- scan wizard --- */
+
+.wizard-step label {
+	display: flex;
+	flex-direction: column;
+	gap: 0.2rem;
+	margin-bottom: 0.7rem;
+	font-size: 0.85rem;
+}
+
+.wizard-step input {
+	padding: 0.4rem 0.55rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
+.wizard-actions {
+	display: flex;
+	gap: 0.6rem;
+	margin: 0.8rem 0;
+}
+
+.scan-status { opacity: 1; font-size: 0.9rem; }
+
+.scan-warning {
+	padding: 0.45rem 0.7rem;
+	margin-bottom: 0.5rem;
+	border: 1px solid var(--color-orange);
+	border-radius: var(--radius-md);
+	color: var(--color-orange);
+	font-size: 0.88rem;
+}
+
+.scan-cameras { list-style: none; margin: 0; padding: 0; }
+
+.scan-camera {
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	margin-bottom: 0.5rem;
+	padding: 0.4rem;
+}
+
+.scan-camera.camera-picked { border-color: var(--color-green); }
+
+.camera-header {
+	width: 100%;
+	background: none;
+	border: none;
+	color: var(--color-text);
+	font: inherit;
+	text-align: left;
+	cursor: pointer;
+	padding: 0.3rem;
+}
+
+.scan-stream {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.25rem 0.5rem;
+	font-size: 0.88rem;
+}
+
+.scan-stream button {
+	padding: 0.15rem 0.5rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	cursor: pointer;
+	font-size: 0.82rem;
+}
+
+.scan-stream button.slot-active {
+	background: var(--color-green);
+	color: var(--color0);
+	border-color: var(--color-green);
+}
+
+.stream-label {
+	font-family: var(--default-mono-font-family);
+	font-size: 0.8rem;
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.review-keys {
+	font-family: var(--default-mono-font-family);
+	font-size: 0.8rem;
+	opacity: 0.7;
+	margin: 0.5rem 0;
+}
+
+.wizard-close-confirm {
+	position: fixed;
+	inset: 0;
+	background: hsl(0deg 0% 0% / 70%);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 0.8rem;
+	z-index: 700;
+}
+
+/* --- monitor picker checkboxes --- */
+
+.monitor-checkbox {
+	display: flex;
+	align-items: center;
+	gap: 0.5rem;
+	padding: 0.3rem 0;
+}
+
+/* --- ptz / audio --- */
+
+.ptz-pad {
+	display: grid;
+	grid-template-columns: repeat(3, 2.4rem);
+	gap: 0.3rem;
+	margin: 0.5rem 0;
+}
+
+.ptz-btn {
+	padding: 0.4rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	cursor: pointer;
+}
+
+.ptz-error, .audio-error, .od-error, .accounts-error {
+	color: var(--color-red);
+	font-size: 0.85rem;
+	margin: 0.4rem 0;
+}
+
+/* --- detection / zones --- */
+
+.zone-preview {
+	position: relative;
+	margin: 0.6rem 0;
+}
+
+.zone-overlay { position: absolute; inset: 0; }
+
+.zone-overlay.zone-selected { z-index: 2; }
+
+.polygon-editor { width: 100%; height: auto; display: block; }
+
+.polygon-vertex { cursor: grab; }
+
+.zone-toolbar {
+	display: flex;
+	gap: 0.5rem;
+	margin: 0.5rem 0;
+}
+
+.video-preview { width: 100%; border-radius: var(--radius-md); background: var(--color0); }
+
+.od-loading { opacity: 0.6; }
+
+/* --- app root — #content is a row-flex container, the lane owns a
+   single column-flex child filling it --- */
+
+.settings-app {
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	overflow-y: auto;
+	color: var(--color-text);
+}
+
+.settings-app .master-detail {
+	flex: 1;
+	min-height: 0;
+	height: auto;
+}
+
+/* tab-level dirty bar — sits outside the padded grid, align edges */
+.settings-app > .dirty-bar {
+	margin: 0 1rem 1rem;
+}
+
+/* placeholders — browser-default grey is unreadable on color0 */
+.detail-pane input::placeholder,
+.master-toolbar input::placeholder,
+.wizard-step input::placeholder {
+	color: var(--color-text);
+	opacity: 0.55;
+}
+
+/* checkbox fields — label and box share a row, not stacked */
+.form-field:has(input[type="checkbox"]),
+.detail-pane label:has(input[type="checkbox"]) {
+	flex-direction: row;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.form-field:has(input[type="checkbox"]) .form-label {
+	text-transform: none;
+	font-size: 1rem;
+}
+
+/* --- ptz presets + audio row --- */
+
+.ptz-presets {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	align-items: center;
+	margin-top: 0.6rem;
+}
+
+.ptz-presets input[type="text"] {
+	padding: 0.35rem 0.5rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
+.ptz-presets button,
+.audio-row button {
+	padding: 0.35rem 0.7rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ptz-presets button:hover:not(:disabled),
+.audio-row button:hover:not(:disabled) {
+	background: var(--color3);
+}
+
+.ptz-presets button:disabled,
+.audio-row button:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.ptz-preset-row {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	width: 100%;
+	font-size: 0.9rem;
+}
+
+.ptz-preset-row span { flex: 1; }
+
+.audio-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.audio-row button.talking {
+	background: var(--color-green);
+	color: var(--color-text);
+	border-color: var(--color-green);
+}
+
+.audio-row label {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	font-size: 0.9rem;
+}
+
+.audio-row input[type="range"] {
+	accent-color: var(--color-orange);
+	width: 8rem;
+}
+
+.audio-gain-val {
+	font-family: var(--default-mono-font-family);
+	font-size: 0.85rem;
+	min-width: 3.5em;
+}
+
+/* --- sweep fixes: bare-label panes, unstyled buttons, wizard controls --- */
+
+/* accounts/groups detail panes use bare labels — block column layout
+   matching the form-field pattern (checkbox rows already exempt) */
+.detail-pane > label:not(.monitor-checkbox) {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin-bottom: 0.75rem;
+	font-size: 0.85rem;
+}
+
+.detail-pane > label:not(.monitor-checkbox) input[type="text"],
+.detail-pane > label:not(.monitor-checkbox) input[type="password"] {
+	max-width: 24rem;
+}
+
+.detail-pane label:has(input[type="checkbox"]) {
+	font-size: 1rem;
+	margin-bottom: 0.75rem;
+}
+
+/* form-footer buttons (delete/confirm/cancel in groups+accounts) */
+.form-footer button {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.form-footer button:hover { background: var(--color3); }
+
+.form-footer button:first-child,
+.form-footer .delete-confirm button:first-child {
+	border-color: var(--color-red);
+	color: var(--color-red);
+	background: none;
+}
+
+/* wizard scan button — was browser-default white */
+.wizard-actions button {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.wizard-actions button:hover:not(:disabled) { background: var(--color3); }
+.wizard-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* wizard review checkboxes — centered-above-label looks broken, row them */
+.wizard-step label:has(input[type="checkbox"]) {
+	flex-direction: row !important;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+/* specificity repair — wizard-actions button rule above would strip
+   the primary green from create/patch confirms */
+.wizard-actions .confirm-create,
+.modal-panel .confirm-create,
+.modal-panel .confirm-patch {
+	background: var(--color-green);
+	border-color: var(--color-green);
+	color: var(--color-text);
+	font-weight: 600;
+}
+
+/* bare labels nested inside collapsible sections (groups/accounts panes) —
+   direct-child selector above missed them */
+.detail-pane label:has(input[type="text"], input[type="password"]):not(.form-field) {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin-bottom: 0.75rem;
+	font-size: 0.85rem;
+}
+
+.detail-pane label:has(input[type="text"], input[type="password"]):not(.form-field) input {
+	width: 100%;
+	max-width: 24rem;
+}
+
+/* master toolbar add-inputs — placeholder was clipped */
+.master-toolbar input[type="text"] {
+	flex: 1 1 0;
+	min-width: 5rem;
+}
+
+/* wizard streams-step spacing + contrast sweep fixes */
+.wizard-back { margin-bottom: 0.6rem; }
+
+.scan-hint {
+	font-size: 0.82rem;
+	opacity: 0.75;
+	margin-bottom: 0.5rem;
+}
+
+.scan-camera .use-camera { margin-top: 0.5rem; }
+
+.scan-camera ul {
+	margin: 0.4rem 0;
+	padding-left: 0.75rem;
+}
+
+/* active slot: same dark-green as save button → light text, not dark */
+.scan-stream button.slot-active { color: var(--color-text); }
+
+/* stream assignment buttons should not crowd the url text */
+.scan-stream { gap: 0.6rem; }
+.scan-stream button { flex-shrink: 0; }
+
+/* cancel scan = danger action — red treatment matching delete buttons */
+.scan-cancel,
+.wizard-actions .scan-cancel {
+	border-color: var(--color-red);
+	color: var(--color-red);
+	background: none;
+}
+
+.scan-cancel:hover { background: var(--color2); }
+
+/* toast close button — was browser-default white */
+.toast button {
+	background: none;
+	border: none;
+	color: var(--color-text);
+	cursor: pointer;
+	font: inherit;
+	padding: 0 0 0 0.6rem;
+	opacity: 0.7;
+}
+
+.toast button:hover { opacity: 1; }
+
+/* groups/accounts toolbars — inputs must not clip placeholders in the
+   narrow master pane; wrap instead of squeezing */
+.master-toolbar { flex-wrap: wrap; }
+
+.master-toolbar input[type="text"] { flex: 1 1 7rem; }
+
+/* tabs sit flush on the nav border — rounded bottom corners (inherited
+   from the catch-all button base) curve the active indicator awkwardly */
+.settings-tab {
+	border-radius: var(--radius-md) var(--radius-md) 0 0;
+	border-bottom: 2px solid transparent;
+}

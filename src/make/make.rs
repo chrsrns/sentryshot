@@ -45,12 +45,14 @@ fn main() {
     };
     match arg1.as_str() {
         "run" => {
+            vite_build(&sh);
             let packages = packages();
             cmd!(sh, "cargo build {packages...}").run().unwrap();
             update_plugin_dir(&sh, &target_dir, "debug");
             _ = cmd!(sh, "{target_dir}/debug/sentryshot {args...}").run();
         }
         "run-release" => {
+            vite_build(&sh);
             let packages = packages();
             cmd!(sh, "cargo build --release {packages...}")
                 .run()
@@ -79,6 +81,8 @@ fn main() {
             lint_js_fix(&sh);
         }
         "ci" => {
+            vite_build(&sh);
+            test_svelte(&sh);
             lint_js(&sh);
             test_js(&sh);
             lint_css(&sh);
@@ -88,6 +92,8 @@ fn main() {
             println!("all passed!");
         }
         "ci-fix" => {
+            vite_build(&sh);
+            test_svelte(&sh);
             format_frontend(&sh);
             lint_js_fix(&sh);
             test_js(&sh);
@@ -163,6 +169,7 @@ fn update_plugin_dir(sh: &Shell, target_dir: &Path, mode: &str) {
 }
 
 fn build_target(sh: &Shell, target_dir: &Path, target: &str) {
+    vite_build(sh);
     println!("build");
     let packages = packages();
     cmd!(
@@ -258,6 +265,21 @@ fn patch_rpath(sh: &Shell, out: &Path) {
     )
     .run()
     .unwrap();
+}
+
+// Builds the svelte lane bundles into web/assets/dist/ and fails closed
+// when the entry bundle is missing afterwards — the RustEmbed asset dir
+// embeds whatever exists at compile time, so a silent vite failure would
+// otherwise ship a settings page with no script.
+fn vite_build(sh: &Shell) {
+    cmd!(sh, "npm run build").run().unwrap();
+    if !Path::new("web/assets/dist/settings.js").exists() {
+        panic!("web/assets/dist/settings.js missing after vite build");
+    }
+}
+
+fn test_svelte(sh: &Shell) {
+    cmd!(sh, "npm run test-svelte").run().unwrap();
 }
 
 fn format_frontend(sh: &Shell) {

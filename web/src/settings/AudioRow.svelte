@@ -1,0 +1,218 @@
+<script lang="ts">
+	// Audio test row — listen (PCM playback), hold-to-talk (mic capture),
+	// mic gain. Wire protocol: POST api/monitor/audio-session → token →
+	// WS api/monitor/audio?token=. JSON ctrl frames both ways; binary
+	// inbound = camera→client PCM (8 kHz mono s16). Capability marks
+	// from `caps` ctrl frames disable listen/talk; a `talkBusy` server
+	// state means another session holds the talk lock.
+	import { newApiClient } from "../lib/api/client";
+	import { uiDataStore } from "../lib/state/stores.svelte";
+	import { onDestroy } from "svelte";
+
+	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } = $props();
+	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
+
+	let listening = $state(false);
+	let talking = $state(false);
+	let micGain = $state(100);
+	let error = $state<string | undefined>(undefined);
+	let marks = $state<Set<string>>(new Set());
+	let talkBusy = $state(false);
+
+	let ws: WebSocket | undefined;
+	let playbackCtx: AudioContext | undefined;
+	let playbackTime = 0;
+	let captureCtx: AudioContext | undefined;
+	let micStream: MediaStream | undefined;
+
+	function wsUrl(token: string): string {
+		const scheme = location.protocol === "https:" ? "wss:" : "ws:";
+		return `${scheme}//${location.host}/api/monitor/audio?token=${token}`;
+	}
+
+	function sendCtrl(type: string) {
+		if (ws?.readyState === WebSocket.OPEN) {
+			ws.send(JSON.stringify({ type }));
+		}
+	}
+
+	function playPcm(data: ArrayBuffer) {
+		const samples = new Int16Array(data);
+		playbackCtx ??= new AudioContext({ sampleRate: 8000 });
+		const buf = playbackCtx.createBuffer(1, samples.length, 8000);
+		const chan = buf.getChannelData(0);
+		for (let i = 0; i < samples.length; i++) chan[i] = samples[i]! / 32768;
+		const src = playbackCtx.createBufferSource();
+		src.buffer = buf;
+		src.connect(playbackCtx.destination);
+		playbackTime = Math.max(playbackTime, playbackCtx.currentTime);
+		src.start(playbackTime);
+		playbackTime += buf.duration;
+	}
+
+	function onMessage(ev: MessageEvent) {
+		if (typeof ev.data !== "string") {
+			if (listening && ev.data instanceof ArrayBuffer) playPcm(ev.data);
+			return;
+		}
+		const ctrl = JSON.parse(ev.data) as {
+			type?: string;
+			unsupported?: string[];
+			talkFree?: boolean;
+		};
+		if (ctrl.type === "caps") {
+			marks = new Set(ctrl.unsupported ?? []);
+			if (ctrl.talkFree === true) talkBusy = false;
+		}
+	}
+
+	async function ensureWs(): Promise<WebSocket | undefined> {
+		if (ws?.readyState === WebSocket.OPEN) return ws;
+		const res = await client
+			.postJson<{ token?: string }>(`api/monitor/audio-session?id=${monitorId}`, {})
+			.catch(() => undefined);
+		if (res === undefined) {
+			error = "network error";
+			return undefined;
+		}
+		if (!res.ok) {
+			error = `audio session failed (${res.error.status})`;
+			return undefined;
+		}
+		if (!res.data.token) {
+			error = "audio session failed (no token)";
+			return undefined;
+		}
+		const sock = new WebSocket(wsUrl(res.data.token));
+		sock.binaryType = "arraybuffer";
+		sock.onmessage = onMessage;
+		sock.onerror = () => {
+			error = "audio socket error";
+		};
+		sock.onclose = () => {
+			listening = false;
+			talking = false;
+			stopCapture();
+			ws = undefined;
+		};
+		await new Promise((resolve) => {
+			sock.onopen = resolve;
+			sock.addEventListener("error", resolve, { once: true });
+		});
+		if (sock.readyState !== WebSocket.OPEN) return undefined;
+		ws = sock;
+		return sock;
+	}
+
+	async function toggleListen() {
+		error = undefined;
+		if (listening) {
+			sendCtrl("listen-stop");
+			listening = false;
+			return;
+		}
+		if (!(await ensureWs())) return;
+		sendCtrl("listen");
+		listening = true;
+	}
+
+	async function startCapture() {
+		micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		captureCtx = new AudioContext({ sampleRate: 8000 });
+		const source = captureCtx.createMediaStreamSource(micStream);
+		const rate = captureCtx.sampleRate;
+		const decimation = Math.round(rate / 8000);
+		// ScriptProcessor is deprecated but universally available; an
+		// AudioWorklet needs a separate served asset. Frames on the wire
+		// are always a full 20 ms (160 samples @ 8 kHz).
+		const node = captureCtx.createScriptProcessor(512, 1, 1);
+		let pending = new Int16Array(0);
+		node.onaudioprocess = (ev) => {
+			if (ws?.readyState !== WebSocket.OPEN) return;
+			const input = ev.inputBuffer.getChannelData(0);
+			const merged = new Int16Array(pending.length + Math.floor(input.length / decimation));
+			merged.set(pending);
+			const gain = micGain / 100;
+			for (let i = pending.length; i < merged.length; i++) {
+				const s = Math.max(-1, Math.min(1, input[(i - pending.length) * decimation]! * gain));
+				merged[i] = s < 0 ? s * 32768 : s * 32767;
+			}
+			let off = 0;
+			for (; off + 160 <= merged.length; off += 160) {
+				ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+			}
+			pending = merged.slice(off);
+		};
+		source.connect(node);
+		node.connect(captureCtx.destination);
+	}
+
+	function stopCapture() {
+		if (micStream) {
+			for (const track of micStream.getTracks()) track.stop();
+			micStream = undefined;
+		}
+		if (captureCtx) {
+			void captureCtx.close().catch(() => {});
+			captureCtx = undefined;
+		}
+	}
+
+	async function talkStart() {
+		error = undefined;
+		if (!(await ensureWs())) return;
+		try {
+			await startCapture();
+		} catch {
+			error = "microphone unavailable";
+			return;
+		}
+		sendCtrl("talk-start");
+		talking = true;
+	}
+
+	function talkEnd() {
+		if (!talking) return;
+		sendCtrl("talk-end");
+		stopCapture();
+		talking = false;
+	}
+
+	onDestroy(() => {
+		stopCapture();
+		ws?.close();
+		void playbackCtx?.close().catch(() => {});
+	});
+
+	const listenDisabled = $derived(disabled || marks.has("listen"));
+	const talkDisabled = $derived(disabled || marks.has("talk") || talkBusy);
+</script>
+
+<div class="audio-row">
+	<button type="button" disabled={listenDisabled} onclick={toggleListen}>
+		{listening ? "stop listening" : "listen"}
+	</button>
+	<button
+		type="button"
+		disabled={talkDisabled}
+		class:talking
+		onpointerdown={(e) => {
+			e.preventDefault();
+			void talkStart();
+		}}
+		onpointerup={talkEnd}
+		onpointerleave={() => {
+			if (talking) talkEnd();
+		}}
+	>
+		hold to talk
+	</button>
+	<label>
+		mic gain
+		<input type="range" min="0" max="200" bind:value={micGain} {disabled} />
+		<span class="audio-gain-val">{micGain}%</span>
+	</label>
+	{#if error}
+		<span class="audio-error">{error}</span>
+	{/if}
+</div>

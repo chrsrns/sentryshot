@@ -4,46 +4,8 @@
 {% include "html" %}
 <head>
 	{% include "meta" %}
-	<link rel="preload" href="assets/scripts/settings.js" as="script" crossorigin />
-	<link rel="preload" href="assets/scripts/libs/common.js" as="script" crossorigin />
-	<link
-		rel="preload"
-		href="assets/scripts/components/form.js"
-		as="script"
-		crossorigin
-	/>
-	<link
-		rel="preload"
-		href="assets/scripts/components/modal.js"
-		as="script"
-		crossorigin
-	/>
-	<link
-		rel="preload"
-		href="assets/scripts/components/feed.js"
-		as="script"
-		crossorigin
-	/>
-	<link
-		rel="preload"
-		href="assets/scripts/components/polygonEditor.js"
-		as="script"
-		crossorigin
-	/>
-	<link
-		rel="preload"
-		href="assets/scripts/components/streamer.js"
-		as="script"
-		crossorigin
-	/>
-	<link rel="preload" href="assets/scripts/vendor/hls.js" as="script" crossorigin />
 	<script type="application/json" id="ui-data">{{ ui_data }}</script>
-	<script type="module" defer>
-		import { init } from "./assets/scripts/settings.js";
-		const uiData = JSON.parse(document.getElementById("ui-data").textContent);
-		window.uiData = uiData;
-		init(uiData);
-	</script>
+	<script type="module" src="assets/dist/settings.js" defer></script>
 </head>
 <body class="flex" style="height: 100dvh; margin: 0; background-color: var(--color0)">
 	{% include "sidebar" %}

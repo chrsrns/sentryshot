@@ -13,10 +13,11 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use common::{
-    AccountId, AccountSetRequest, AccountsMap, ArcAuth, ArcLogger, AuthAccountDeleteError,
-    AuthenticatedUser, ILogger, LogEntry, LogLevel, MonitorId,
+    AccountExpectation, AccountId, AccountSetRequest, AccountsMap, ArcAuth, ArcLogger,
+    AuthAccountDeleteError, AuthAccountSetError, AuthenticatedUser, ILogger, LogEntry, LogLevel,
+    MonitorId,
     monitor::{
-        ArcMonitorManager, MonitorConfig, MonitorDeleteError, MonitorRestartError, MonitorSetError,
+        ArcMonitorManager, MonitorConfig, MonitorDeleteError, MonitorExpectation, MonitorRestartError, MonitorSetError,
     },
     recording::RecordingId,
 };
@@ -301,9 +302,22 @@ pub async fn account_delete_handler(
 
 pub async fn account_put_handler(
     State(auth): State<ArcAuth>,
+    query: Query<ExpectQuery>,
     Json(payload): Json<AccountSetRequest>,
 ) -> Response {
-    match auth.account_set(payload).await {
+    let expectation = match query.expect.as_deref() {
+        None => AccountExpectation::None,
+        Some("update") => AccountExpectation::Update,
+        Some("create") => AccountExpectation::Create,
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "invalid expect value — use update or create".to_owned(),
+            )
+                .into_response();
+        }
+    };
+    match auth.account_set(payload, expectation).await {
         Ok(created) => {
             if created {
                 StatusCode::CREATED.into_response()
@@ -311,6 +325,11 @@ pub async fn account_put_handler(
                 StatusCode::OK.into_response()
             }
         }
+        Err(
+            e
+            @
+            (AuthAccountSetError::UpdateButMissing(_) | AuthAccountSetError::CreateButExists(_)),
+        ) => (StatusCode::CONFLICT, e.to_string()).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     }
 }
@@ -447,10 +466,28 @@ pub async fn monitor_delete_handler(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct ExpectQuery {
+    expect: Option<String>,
+}
+
 pub async fn monitor_put_handler(
     State(state): State<MonitorLifecycleState>,
+    query: Query<ExpectQuery>,
     Json(payload): Json<MonitorConfig>,
 ) -> Response {
+    let expectation = match query.expect.as_deref() {
+        None => MonitorExpectation::None,
+        Some("update") => MonitorExpectation::Update,
+        Some("create") => MonitorExpectation::Create,
+        Some(_) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                "invalid expect value — use update or create".to_owned(),
+            )
+                .into_response();
+        }
+    };
     let id = payload.id().clone();
     let old_key = match state.monitors.monitor_config(id.clone()).await {
         Some(Some(old)) => Some(audio_key(&old)),
@@ -459,7 +496,7 @@ pub async fn monitor_put_handler(
     let audio_disabled = !payload.config().audio.enable();
     let new_key = audio_key(&payload);
     tokio::spawn(async move {
-        match state.monitors.monitor_set(payload).await {
+        match state.monitors.monitor_set(payload, expectation).await {
             Some(Ok(created)) => {
                 // Disable ∨ endpoint/creds change ⇒ TEARDOWN + drop
                 // every consumer now, not on the next op.
@@ -474,6 +511,9 @@ pub async fn monitor_put_handler(
             }
             Some(Err(e @ MonitorSetError::InvalidPtzAddr)) => {
                 (StatusCode::BAD_REQUEST, e.to_string()).into_response()
+            }
+            Some(Err(e @ (MonitorSetError::UpdateButMissing(_) | MonitorSetError::CreateButExists(_)))) => {
+                (StatusCode::CONFLICT, e.to_string()).into_response()
             }
             Some(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
             None => StatusCode::NOT_FOUND.into_response(),
@@ -1049,7 +1089,7 @@ async fn persist_mark(state: &Arc<PtzRouteState>, monitor_id: &MonitorId, comman
     else {
         return;
     };
-    drop(state.monitors.monitor_set(stored).await);
+    drop(state.monitors.monitor_set(stored, MonitorExpectation::None).await);
 }
 
 // SPDX-SnippetBegin

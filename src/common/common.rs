@@ -590,7 +590,11 @@ pub trait Authenticator {
     async fn accounts(&self) -> AccountsMap;
 
     // Set the information of an account.
-    async fn account_set(&self, req: AccountSetRequest) -> Result<bool, AuthAccountSetError>;
+    async fn account_set(
+        &self,
+        req: AccountSetRequest,
+        expectation: AccountExpectation,
+    ) -> Result<bool, AuthAccountSetError>;
 
     // Deletes account by id.
     async fn account_delete(&self, id: &AccountId) -> Result<(), AuthAccountDeleteError>;
@@ -620,6 +624,23 @@ pub enum AuthAccountSetError {
 
     #[error("save accounts: {0}")]
     SaveAccounts(#[from] AuthSaveToFileError),
+
+    #[error("expected existing account, but '{0}' does not exist")]
+    UpdateButMissing(AccountId),
+
+    #[error("expected new account, but '{0}' already exists")]
+    CreateButExists(AccountId),
+}
+
+// Conditional-create/update expectation for account_set. `None` is the
+// legacy upsert. Implementations perform the check inside the plugin
+// lock so it is atomic with the write itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountExpectation {
+    #[default]
+    None,
+    Update,
+    Create,
 }
 
 #[derive(Debug, Error)]

@@ -7,6 +7,7 @@ use argon2::{
 use async_trait::async_trait;
 use axum::{extract::State, response::IntoResponse, routing::get};
 use common::{
+    AccountExpectation,
     Account, AccountId, AccountObfuscated, AccountSetRequest, AccountsMap, ArcAuth, ArcLogger,
     AuthAccountDeleteError, AuthAccountSetError, AuthSaveToFileError, AuthenticatedUser,
     Authenticator, LogEntry, LogLevel, LogSource, Username, ValidateResponse, write_file_atomic2,
@@ -289,10 +290,28 @@ impl Authenticator for BasicAuth {
     }
 
     // Set account details.
-    async fn account_set(&self, req: AccountSetRequest) -> Result<bool, AuthAccountSetError> {
+    async fn account_set(
+        &self,
+        req: AccountSetRequest,
+        expectation: AccountExpectation,
+    ) -> Result<bool, AuthAccountSetError> {
         use AuthAccountSetError::*;
 
         let data_guard = &mut self.data.lock().await;
+
+        // Conditional-create/update check — inside the plugin lock,
+        // atomic with the write below.
+        let exists = data_guard.accounts.contains_key(&req.id);
+        match expectation {
+            AccountExpectation::Update if !exists => {
+                return Err(UpdateButMissing(req.id));
+            }
+            AccountExpectation::Create if exists => {
+                return Err(CreateButExists(req.id));
+            }
+            _ => {}
+        }
+
         let created = if let Some(accont) = data_guard.accounts.get_mut(&req.id) {
             // Update existing account.
             accont.id = req.id;
@@ -469,7 +488,7 @@ pub fn log_failed_login(logger: &ArcLogger, username: &Username) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use common::{AccountId, DummyLogger};
+    use common::{AccountExpectation, AccountId, DummyLogger};
     use pretty_assertions::assert_eq;
     use std::fs::File;
     use tempfile::{TempDir, tempdir};
@@ -666,7 +685,7 @@ mod tests {
             plain_password: None,
             is_admin: true,
         };
-        assert_eq!(false, auth.account_set(req.clone()).await.unwrap());
+        assert_eq!(false, auth.account_set(req.clone(), AccountExpectation::None).await.unwrap());
         let account = auth
             .data
             .lock()
@@ -687,15 +706,84 @@ mod tests {
 
         // Missing password.
         let err = auth
-            .account_set(AccountSetRequest {
-                id: id("xxxxxxxxxxxxxxxx"),
-                username: name("admin"),
-                plain_password: None,
-                is_admin: false,
-            })
+            .account_set(
+                AccountSetRequest {
+                    id: id("xxxxxxxxxxxxxxxx"),
+                    username: name("admin"),
+                    plain_password: None,
+                    is_admin: false,
+                },
+                AccountExpectation::None,
+            )
             .await
             .unwrap_err();
         assert!(matches!(err, AuthAccountSetError::PasswordMissing()));
+    }
+
+    fn expectation_req(id_str: &str) -> AccountSetRequest {
+        AccountSetRequest {
+            id: id(id_str),
+            username: name("x"),
+            plain_password: Some("pass".to_owned()),
+            is_admin: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_update_on_existing_ok() {
+        let (_temp_dir, auth) = new_test_auth();
+        let created = auth
+            .account_set(expectation_req("aaaaaaaaaaaaaaaa"), AccountExpectation::Update)
+            .await
+            .unwrap();
+        assert!(!created);
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_update_on_missing_conflicts() {
+        let (_temp_dir, auth) = new_test_auth();
+        let err = auth
+            .account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::Update)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthAccountSetError::UpdateButMissing(_)));
+        // Nothing persisted.
+        assert!(!auth.accounts().await.contains_key(&id("zzzzzzzzzzzzzzzz")));
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_create_on_new_ok() {
+        let (_temp_dir, auth) = new_test_auth();
+        let created = auth
+            .account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::Create)
+            .await
+            .unwrap();
+        assert!(created);
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_create_on_existing_conflicts() {
+        let (_temp_dir, auth) = new_test_auth();
+        let err = auth
+            .account_set(expectation_req("aaaaaaaaaaaaaaaa"), AccountExpectation::Create)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthAccountSetError::CreateButExists(_)));
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_none_legacy_upsert() {
+        let (_temp_dir, auth) = new_test_auth();
+        assert!(
+            auth.account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !auth.account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::None)
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]
