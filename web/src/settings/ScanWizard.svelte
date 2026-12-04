@@ -1,0 +1,305 @@
+<script lang="ts">
+	// Scan wizard — 3 steps: Discover → Streams → Review.
+	// Create mode seeds a complete monitor and PUTs with expect=create.
+	// Rescan mode patches a persisted monitor's streams/caps into its
+	// form state; the user saves through the normal pipeline. Warnings
+	// are inline and non-blocking; rendering is text-only.
+	import { newApiClient } from "../lib/api/client";
+	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
+	import { pushToast } from "../lib/toasts.svelte";
+	import {
+		computePrefill,
+		maskUrlPassword,
+		randomString,
+		rescanPatch,
+		seedNewMonitor,
+		streamWarnings,
+		SUPPORTED_SCAN_CODECS,
+		type ScanCamera,
+		type ScanResult,
+		type ScanStream,
+	} from "./scanwizard";
+	import Modal from "../lib/components/Modal.svelte";
+
+	let {
+		mode,
+		monitorId,
+		onclose,
+		oncreated,
+		onpatch,
+	}: {
+		mode: "create" | "rescan";
+		monitorId?: string;
+		onclose: () => void;
+		oncreated: (id: string) => void;
+		onpatch?: (patch: Record<string, unknown>) => void;
+	} = $props();
+
+	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
+
+	type Step = "discover" | "streams" | "review";
+	let step = $state<Step>("discover");
+
+	let host = $state("");
+	let scanUser = $state("");
+	let scanPass = $state("");
+	let scanning = $state(false);
+	let scanStatus = $state<string | undefined>(undefined);
+	let cameras = $state<ScanCamera[]>([]);
+	let truncated = $state(false);
+
+	// picked camera + stream assignment
+	let pickedCam = $state<ScanCamera | undefined>(undefined);
+	let selMain = $state<ScanStream | undefined>(undefined);
+	let selSub = $state<ScanStream | undefined>(undefined);
+
+	// review state
+	let newId = $state(randomString(5));
+	let reviewName = $state("");
+	let reviewMain = $state("");
+	let reviewSub = $state("");
+	let reviewAudio = $state(false);
+	let reviewPtz = $state(false);
+	let reviewOnvif = $state("");
+	let warnings = $state<string[]>([]);
+	let creating = $state(false);
+
+	async function scan() {
+		scanning = true;
+		scanStatus = "scanning…";
+		cameras = [];
+		const res = await client
+			.postJson<ScanResult>("/api/scan", {
+				host,
+				username: scanUser,
+				password: scanPass,
+			})
+			.catch(() => undefined);
+		scanning = false;
+		if (res === undefined) {
+			scanStatus = "network error";
+			return;
+		}
+		if (!res.ok) {
+			scanStatus =
+				res.error.status === 409
+					? "a scan is already in progress — retry shortly"
+					: `scan failed (${res.error.status})`;
+			return;
+		}
+		cameras = res.data.cameras ?? [];
+		truncated = res.data.truncated === true;
+		scanStatus = truncated
+			? "scan timed out — partial results"
+			: `${cameras.length} camera(s) found`;
+		if (cameras.length > 0) step = "streams";
+	}
+
+	function manualEntry() {
+		// off-LAN/nonstandard-path cameras: skip scan, empty editable review.
+		pickedCam = undefined;
+		reviewName = "";
+		reviewMain = "";
+		reviewSub = "";
+		reviewAudio = false;
+		reviewPtz = false;
+		reviewOnvif = "";
+		warnings = [];
+		step = "review";
+	}
+
+	function pickCamera(cam: ScanCamera) {
+		pickedCam = cam;
+		selMain = cam.streams.find((st) => st.role === "main");
+		selSub = cam.streams.find((st) => st.role === "sub");
+	}
+
+	function toReview() {
+		if (pickedCam === undefined) return;
+		const prefill = computePrefill(pickedCam, selMain, selSub, scanUser, scanPass);
+		reviewName = prefill.name;
+		reviewMain = prefill.sourcertsp.mainStream;
+		reviewSub = prefill.sourcertsp.subStream;
+		reviewAudio = prefill.audio?.enable ?? false;
+		reviewPtz = prefill.ptz?.enable ?? false;
+		reviewOnvif = prefill.ptz?.onvifAddr ?? "";
+		warnings = streamWarnings([selMain, selSub]);
+		step = "review";
+	}
+
+	// keys slated for overwrite — user-confirmed-only writes.
+	const reviewKeys = $derived(
+		mode === "create"
+			? ["id", "name", "enable", "source", "alwaysRecord", "videoLength", "sourcertsp", "ptz", "audio"]
+			: ["sourcertsp", ...(reviewAudio ? ["audio"] : []), ...(reviewPtz ? ["ptz"] : [])],
+	);
+
+	async function confirmCreate() {
+		creating = true;
+		const prefill = {
+			name: reviewName,
+			sourcertsp: { protocol: "tcp", mainStream: reviewMain, subStream: reviewSub },
+			audio: { enable: reviewAudio },
+			ptz: { enable: reviewPtz, onvifAddr: reviewOnvif },
+		};
+		const obj = seedNewMonitor(newId, prefill);
+		obj.name = reviewName;
+		const res = await client.put(`api/monitor?expect=create`, obj);
+		creating = false;
+		if (res.ok) {
+			pushToast("success", "monitor created");
+			oncreated(newId);
+			onclose();
+		} else {
+			pushToast(
+				"error",
+				res.error.status === 409
+					? `monitor "${newId}" already exists — pick a different id`
+					: `create failed (${res.error.status})`,
+			);
+		}
+	}
+
+	function confirmRescanPatch() {
+		const prefill = {
+			name: reviewName,
+			sourcertsp: { protocol: "tcp", mainStream: reviewMain, subStream: reviewSub },
+			...(reviewAudio ? { audio: { enable: true } } : {}),
+			...(reviewPtz ? { ptz: { enable: true, onvifAddr: reviewOnvif } } : {}),
+		};
+		onpatch?.(rescanPatch(prefill));
+		pushToast("success", "scan applied — review and save");
+		onclose();
+	}
+
+	// scan-in-flight navigation guard.
+	$effect(() => {
+		if (!scanning) return;
+		const handler = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener("beforeunload", handler);
+		return () => window.removeEventListener("beforeunload", handler);
+	});
+
+	function streamLabel(st: ScanStream): string {
+		const codec = SUPPORTED_SCAN_CODECS.has(st.videoCodec ?? "") ? "" : ` [${st.videoCodec} — unsupported]`;
+		const dead = st.live === false ? " [dead — no media]" : "";
+		const profile = st.profileName ? ` (${st.profileName})` : "";
+		return `${st.role}: ${maskUrlPassword(st.rtspUrl)}${profile}${dead}${codec}`;
+	}
+</script>
+
+<Modal title={mode === "create" ? "Add monitor" : `Rescan ${monitorId}`} {onclose}>
+	{#if step === "discover"}
+		<div class="wizard-step">
+			<label>
+				host
+				<input type="text" placeholder="optional — empty scans LAN" bind:value={host} />
+			</label>
+			<label>
+				username
+				<input type="text" bind:value={scanUser} />
+			</label>
+			<label>
+				password
+				<input type="password" bind:value={scanPass} />
+			</label>
+			<div class="wizard-actions">
+				<button type="button" disabled={scanning} onclick={scan}>
+					{scanning ? "scanning…" : "scan"}
+				</button>
+				{#if mode === "create"}
+					<button type="button" class="manual-entry" onclick={manualEntry}>
+						manual entry — skip scan
+					</button>
+				{/if}
+			</div>
+			{#if scanStatus}
+				<div class="scan-status">{scanStatus}</div>
+			{/if}
+		</div>
+	{:else if step === "streams"}
+		<div class="wizard-step">
+			{#if truncated}
+				<div class="scan-warning">scan timed out — partial results</div>
+			{/if}
+			<ul class="scan-cameras">
+				{#each cameras as cam (cam.ip)}
+					<li class="scan-camera" class:camera-picked={pickedCam === cam}>
+						<button type="button" class="camera-header" onclick={() => pickCamera(cam)}>
+							{cam.ip}{cam.name ? ` — ${cam.name}` : ""}{cam.hardware ? ` (${cam.hardware})` : ""}
+							[{cam.needsAuth ? "auth " : ""}{cam.ptz ? "ptz " : ""}{cam.backchannel || cam.vigiTalk ? "audio" : ""}]
+						</button>
+						{#if pickedCam === cam}
+							<ul>
+								{#each cam.streams as st, i (i)}
+									<li class="scan-stream">
+										<span class="stream-label">{streamLabel(st)}</span>
+										<button
+											type="button"
+											class:slot-active={selMain === st}
+											onclick={() => (selMain = st)}>→main</button
+										>
+										<button
+											type="button"
+											class:slot-active={selSub === st}
+											onclick={() => (selSub = st)}>→sub</button
+										>
+									</li>
+								{/each}
+							</ul>
+							<button type="button" class="use-camera" onclick={toReview}>Use</button>
+						{/if}
+					</li>
+				{/each}
+			</ul>
+		</div>
+	{:else}
+		<div class="wizard-step">
+			{#each warnings as warning (warning)}
+				<div class="scan-warning">{warning}</div>
+			{/each}
+			{#if mode === "create"}
+				<label>
+					id
+					<input type="text" bind:value={newId} maxlength="24" />
+				</label>
+			{/if}
+			<label>
+				name
+				<input type="text" bind:value={reviewName} />
+			</label>
+			<label>
+				main stream
+				<input type="text" bind:value={reviewMain} />
+			</label>
+			<label>
+				sub stream
+				<input type="text" bind:value={reviewSub} />
+			</label>
+			<label>
+				<input type="checkbox" bind:checked={reviewAudio} /> audio
+			</label>
+			<label>
+				<input type="checkbox" bind:checked={reviewPtz} /> ptz
+			</label>
+			{#if reviewPtz}
+				<label>
+					onvif address
+					<input type="text" bind:value={reviewOnvif} />
+				</label>
+			{/if}
+			<div class="review-keys">writes: {reviewKeys.join(", ")}</div>
+			<div class="wizard-actions">
+				{#if mode === "create"}
+					<button type="button" class="confirm-create" disabled={creating} onclick={confirmCreate}>
+						create monitor
+					</button>
+				{:else}
+					<button type="button" class="confirm-patch" onclick={confirmRescanPatch}>
+						apply to form
+					</button>
+				{/if}
+			</div>
+		</div>
+	{/if}
+</Modal>

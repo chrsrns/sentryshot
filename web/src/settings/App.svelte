@@ -1,19 +1,34 @@
 <script lang="ts">
 	// Settings page shell — top-level tabs Monitors | Groups | Accounts.
 	// Admin-gated: non-admin renders a notice, never a partial UI.
-	import { uiDataStore } from "../lib/state/stores.svelte";
+	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
+	import { newApiClient } from "../lib/api/client";
 	import MonitorsTab from "./MonitorsTab.svelte";
+	import ScanWizard from "./ScanWizard.svelte";
 	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
+	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 	let tab = $state<Tab>("monitors");
 	let selectedMonitor = $state<string | undefined>(undefined);
 
 	const isAdmin = $derived(uiDataStore.data?.isAdmin ?? false);
 
+	let wizardOpen = $state(false);
+	let rescanTarget = $state<string | undefined>(undefined);
+
 	function addMonitor() {
-		// scan-wizard entry lands in the wizard task.
 		selectedMonitor = undefined;
+		rescanTarget = undefined;
+		wizardOpen = true;
+	}
+
+	function oncreated(id: string) {
+		// reload monitors so the new one appears in the list.
+		void client.get<Record<string, never>>("api/monitors").then((res) => {
+			if (res.ok) monitorsStore.monitors = res.data;
+		});
+		selectedMonitor = id;
 	}
 </script>
 
@@ -38,6 +53,14 @@
 		<div class="tab-placeholder">groups</div>
 	{:else}
 		<div class="tab-placeholder">accounts</div>
+	{/if}
+	{#if wizardOpen}
+		<ScanWizard
+			mode={rescanTarget === undefined ? "create" : "rescan"}
+			monitorId={rescanTarget}
+			onclose={() => (wizardOpen = false)}
+			{oncreated}
+		/>
 	{/if}
 	<Toasts />
 {/if}

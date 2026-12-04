@@ -10,6 +10,7 @@
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
 	import FormField from "../lib/components/FormField.svelte";
 	import PtzPanel from "./PtzPanel.svelte";
+	import ScanWizard from "./ScanWizard.svelte";
 	import AudioRow from "./AudioRow.svelte";
 
 	let {
@@ -33,6 +34,7 @@
 	let saving = $state(false);
 	let savedNotRunning = $state(false);
 	let confirmingDelete = $state(false);
+	let rescanOpen = $state(false);
 	let submitAttempted = $state(false);
 
 	const persisted = $derived(base?.enable !== undefined && monitorId in monitorsStore.monitors);
@@ -267,7 +269,34 @@
 			<div class="detection-host"></div>
 		</CollapsibleSection>
 
+		{#if rescanOpen}
+			<ScanWizard
+				mode="rescan"
+				{monitorId}
+				onclose={() => (rescanOpen = false)}
+				oncreated={() => {}}
+				onpatch={(patch) => {
+					const p = patch as {
+						sourcertsp?: Monitor["sourcertsp"];
+						audio?: Monitor["audio"];
+						ptz?: Monitor["ptz"];
+					};
+					if (p.sourcertsp !== undefined) form.sourcertsp = p.sourcertsp;
+					if (p.audio !== undefined) form.audio = { ...(form.audio ?? {}), ...p.audio };
+					if (p.ptz !== undefined) form.ptz = { ...form.ptz, ...p.ptz };
+				}}
+			/>
+		{/if}
 		<div class="form-footer">
+			<button
+				type="button"
+				class="rescan-monitor"
+				disabled={saving || dirtyCount > 0}
+				title={dirtyCount > 0 ? "save or discard changes first" : ""}
+				onclick={() => (rescanOpen = true)}
+			>
+				Rescan
+			</button>
 			{#if savedNotRunning}
 				<button type="button" class="retry-restart" onclick={retry} disabled={saving}>
 					Retry restart
