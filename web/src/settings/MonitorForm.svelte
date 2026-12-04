@@ -13,6 +13,7 @@
 	import ScanWizard from "./ScanWizard.svelte";
 	import { activeSections, validateSections } from "../lib/pluginapi";
 	import "../plugins/thumb_scale/register";
+	import "../plugins/motion/register";
 	import AudioRow from "./AudioRow.svelte";
 
 	let {
