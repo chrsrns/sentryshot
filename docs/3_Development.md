@@ -87,3 +87,27 @@ Notes:
 ### Tokio limitations
 
 Tokio stores internal state in a global variable that isn't shared across shared libraries. Calling Tokio functions from a plugin must be done using a injected runtime handle, `self.rt_handle.spawn()` or by adding `let _enter = self.rt_handle.enter()` just before the function.
+## Frontend toolchain
+
+Two coexisting stacks during migration:
+
+- **Vanilla** (`web/assets/scripts/`): plain ES modules, jest tests (`npm test`).
+- **Svelte lane** (`web/src/`): Svelte 5 + TypeScript strict, built by vite 7
+  into `web/assets/dist/` as single-file per-page ES bundles (stable names,
+  no hashing — rust-embed embeds them like any other asset).
+
+Commands (node >= 22 required):
+
+```bash
+npm run build         # vite build → web/assets/dist/
+npm run test-svelte   # vitest
+npm run svelte-check  # strict typecheck
+```
+
+`make run`/`build`/`ci` run the vite build before cargo automatically and
+fail closed if `web/assets/dist/settings.js` is missing afterwards. The
+local toolbox flow (`cargo build` bypassing make) does not — run
+`npm run build` standalone in that loop. rust-embed embeds assets at
+compile time via `include_bytes!` and only dep-tracks files that existed
+at the last compile: newly added dist files require touching a rust file
+(or `cargo build` after the vite output already exists) to be picked up.
