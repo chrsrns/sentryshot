@@ -47,3 +47,14 @@ describe("millionths contract", () => {
 		expect(d.zones).toHaveLength(1);
 	});
 });
+
+describe("unknown-key round-trip", () => {
+	it("foreign keys inside zone objects survive normalize/denormalize", () => {
+		const wire = normalizeZones([defaultZone()]);
+		(wire[0] as Record<string, unknown>).futureZoneKey = { nested: [1, 2] };
+		const editor = denormalizeZones(wire);
+		expect((editor[0] as Record<string, unknown>).futureZoneKey).toEqual({ nested: [1, 2] });
+		const rewired = normalizeZones(editor);
+		expect((rewired[0] as Record<string, unknown>).futureZoneKey).toEqual({ nested: [1, 2] });
+	});
+});

@@ -45,13 +45,15 @@
 	});
 
 	function writeBack() {
-		const next = {
+		// Spread the live wire object first — unknown plugin keys
+		// round-trip; the known keys overwrite them below.
+		form.motion = {
+			...(form.motion as object),
 			enable: motion.enable,
 			feedRate: motion.feedRate,
 			duration: motion.duration,
 			zones: normalizeZones(zones),
 		};
-		form.motion = next;
 	}
 
 	function update(patch: Partial<MotionForm>) {
