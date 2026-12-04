@@ -99,7 +99,7 @@
 			}
 			const put = await client.put("api/monitor-groups", result.map);
 			if (!put.ok) {
-				pushToast("error", `save failed (${put.error.status})`);
+				pushToast("error", `save failed (${put.error.status})${put.error.body ? ` — ${put.error.body}` : ""}`);
 				return;
 			}
 			pushToast("success", "groups saved");

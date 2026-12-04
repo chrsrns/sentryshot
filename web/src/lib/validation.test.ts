@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import { describe, expect, it } from "vitest";
-import { combine, idCharset, maxLen, numberInRange, required, rtspUrl } from "./validation";
+import { combine, idCharset, maxLen, numberInRange, required, rtspUrl, usernameChars, byteLen } from "./validation";
 
 describe("validation rules", () => {
 	it("required", () => {
@@ -52,5 +52,31 @@ describe("monitorNameChars", () => {
 		const { monitorNameChars } = await import("./validation");
 		expect(monitorNameChars()("cam.1")).toBeDefined();
 		expect(monitorNameChars()("cam!")).toBeDefined();
+	});
+});
+
+describe("byte-aware length", () => {
+	it("maxLen counts utf-8 bytes, not utf-16 units — server .len() is bytes", () => {
+		const name = "\u4e2d".repeat(30);
+		expect(name.length).toBe(30);
+		expect(byteLen(name)).toBe(90);
+		expect(maxLen(64)(name)).toBeTruthy();
+		expect(maxLen(64)("a".repeat(64))).toBeUndefined();
+		expect(maxLen(64)("a".repeat(65))).toBeTruthy();
+	});
+});
+
+describe("username charset — server mirrored", () => {
+	it("rejects uppercase, spaces, punctuation; allows lowercase alnum + dash underscore", () => {
+		expect(usernameChars()("alpha-1_x")).toBeUndefined();
+		expect(usernameChars()("Alpha")).toBeTruthy();
+		expect(usernameChars()("has space")).toBeTruthy();
+		expect(usernameChars()("bad!char")).toBeTruthy();
+	});
+
+	it("username length limit is 64 bytes", () => {
+		expect(usernameChars()("a".repeat(64))).toBeUndefined();
+		expect(usernameChars()("a".repeat(65))).toBeTruthy();
+		expect(usernameChars()("")).toBeTruthy();
 	});
 });

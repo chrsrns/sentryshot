@@ -11,6 +11,7 @@
 	import type { AccountMap } from "../lib/wire-types";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
 	import { navigationGuard } from "../lib/navigation-guard.svelte";
+	import { usernameChars } from "../lib/validation";
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
@@ -111,7 +112,7 @@
 					? w.isNew
 						? `account "${w.id}" already exists`
 						: `account "${w.username}" was deleted elsewhere — save aborted`
-					: `save failed (${res.error.status})`,
+					: `save failed (${res.error.status})${res.error.body ? ` — ${res.error.body}` : ""}`,
 			);
 			return false;
 		}
@@ -218,8 +219,12 @@
 			{@const account = working[selected]!}
 			<label>
 				username
-				<input type="text" bind:value={account.username} disabled={saving} />
+				<input type="text" bind:value={account.username} disabled={saving} aria-invalid={usernameChars()(account.username) !== undefined} />
 			</label>
+			{@const usernameError = usernameChars()(account.username)}
+			{#if usernameError}
+				<div class="form-error">{usernameError}</div>
+			{/if}
 			<label>
 				<input type="checkbox" bind:checked={account.isAdmin} disabled={saving} /> admin
 			</label>

@@ -7,7 +7,7 @@
 	import { newApiClient } from "../lib/api/client";
 	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
 	import { pushToast } from "../lib/toasts.svelte";
-	import { combine, maxLen, monitorNameChars, required, rtspUrl } from "../lib/validation";
+	import { combine, idCharset, maxLen, monitorNameChars, required, rtspUrl } from "../lib/validation";
 	import {
 		computePrefill,
 		maskUrlPassword,
@@ -56,6 +56,8 @@
 
 	// review state
 	let newId = $state(randomString(5));
+	const idRule = combine(required(), idCharset(), maxLen(24));
+	const idError = $derived(mode === "create" ? idRule(newId) : undefined);
 	let reviewName = $state("");
 	let reviewMain = $state("");
 	let reviewSub = $state("");
@@ -223,7 +225,7 @@
 				"error",
 				res.error.status === 409
 					? `monitor "${newId}" already exists — pick a different id`
-					: `create failed (${res.error.status})`,
+					: `create failed (${res.error.status})${res.error.body ? ` — ${res.error.body}` : ""}`,
 			);
 		}
 	}
@@ -360,8 +362,11 @@
 			{#if mode === "create"}
 				<label>
 					id
-					<input type="text" bind:value={newId} maxlength="24" />
+					<input type="text" bind:value={newId} maxlength="24" aria-invalid={idError !== undefined} />
 				</label>
+				{#if idError}
+					<div class="form-error">{idError}</div>
+				{/if}
 			{/if}
 			<label>
 				name
@@ -390,7 +395,7 @@
 			<div class="review-keys">writes: {reviewKeys.join(", ")}</div>
 			<div class="wizard-actions">
 				{#if mode === "create"}
-					<button type="button" class="confirm-create" disabled={creating} onclick={confirmCreate}>
+					<button type="button" class="confirm-create" disabled={creating || idError !== undefined} onclick={confirmCreate}>
 						create monitor
 					</button>
 				{:else}
