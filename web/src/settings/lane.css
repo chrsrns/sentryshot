@@ -127,7 +127,8 @@
 
 .master-row:hover { background: var(--color2); }
 
-.master-row.row-selected { background: var(--color3); }
+.master-row.selected { background: var(--color3); }
+.master-row.monitor-disabled .row-name { opacity: 0.5; }
 
 .row-name { font-weight: 600; }
 

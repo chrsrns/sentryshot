@@ -201,6 +201,7 @@
 						type="button"
 						class="master-row"
 						class:selected={selected === account.id}
+						aria-current="page"
 						onclick={() => (selected = account.id)}
 					>
 						<span class="row-name">{account.username}</span>
