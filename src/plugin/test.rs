@@ -9,6 +9,7 @@ use crate::{
 use async_trait::async_trait;
 use axum::{body::Body, routing::get};
 use common::{
+    AccountExpectation,
     AccountId, AccountSetRequest, AccountsMap, AuthAccountDeleteError, AuthAccountSetError,
     AuthenticatedUser, Authenticator, EnvPlugin, ValidateResponse,
 };
@@ -29,7 +30,11 @@ impl Authenticator for StubAuth {
     async fn accounts(&self) -> AccountsMap {
         unimplemented!()
     }
-    async fn account_set(&self, _req: AccountSetRequest) -> Result<bool, AuthAccountSetError> {
+    async fn account_set(
+        &self,
+        _req: AccountSetRequest,
+        _expectation: AccountExpectation,
+    ) -> Result<bool, AuthAccountSetError> {
         unimplemented!()
     }
     async fn account_delete(&self, _id: &AccountId) -> Result<(), AuthAccountDeleteError> {

@@ -1250,7 +1250,7 @@ async fn test_hls_handler_muxer_not_found() {
 #[cfg(test)]
 mod monitor_put_tests {
     #![allow(clippy::unwrap_used)]
-    use crate::{MonitorLifecycleState, MonitorPutQuery, monitor_put_handler};
+    use crate::{MonitorLifecycleState, ExpectQuery, monitor_put_handler};
     use async_trait::async_trait;
     use axum::{
         extract::{Query, State},
@@ -1365,7 +1365,7 @@ mod monitor_put_tests {
     async fn put(state: State<MonitorLifecycleState>, expect: Option<&str>) -> Response {
         monitor_put_handler(
             state,
-            Query(MonitorPutQuery {
+            Query(ExpectQuery {
                 expect: expect.map(str::to_owned),
             }),
             axum::Json(put_config()),
