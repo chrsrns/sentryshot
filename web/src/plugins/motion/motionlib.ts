@@ -51,15 +51,15 @@ export function normalizeZones(zones: ZoneEditor[]): ZoneWire[] {
 export function defaultZone(): ZoneEditor {
 	return {
 		area: [
-			[10, 10],
-			[90, 10],
-			[90, 90],
-			[10, 90],
+			[30, 20],
+			[70, 20],
+			[70, 80],
+			[30, 80],
 		],
 		enable: true,
-		preview: false,
-		sensitivity: 0,
-		thresholdMin: 0,
+		preview: true,
+		sensitivity: 8,
+		thresholdMin: 10,
 		thresholdMax: 100,
 	};
 }

@@ -26,7 +26,7 @@ describe("millionths contract", () => {
 	it("zone round-trip preserves the full shape", () => {
 		const zones = [defaultZone()];
 		const wire = normalizeZones(zones);
-		expect(wire[0]!.area[0]).toEqual([100000, 100000]);
+		expect(wire[0]!.area[0]).toEqual([300000, 200000]);
 		const back = denormalizeZones(wire);
 		expect(back).toEqual(zones);
 	});
@@ -56,5 +56,22 @@ describe("unknown-key round-trip", () => {
 		expect((editor[0] as Record<string, unknown>).futureZoneKey).toEqual({ nested: [1, 2] });
 		const rewired = normalizeZones(editor);
 		expect((rewired[0] as Record<string, unknown>).futureZoneKey).toEqual({ nested: [1, 2] });
+	});
+});
+
+describe("defaultZone vanilla parity", () => {
+	it("matches vanilla defaults — preview on, sensitivity 8, thresholds 10/100", () => {
+		const z = defaultZone();
+		expect(z.preview).toBe(true);
+		expect(z.enable).toBe(true);
+		expect(z.sensitivity).toBe(8);
+		expect(z.thresholdMin).toBe(10);
+		expect(z.thresholdMax).toBe(100);
+		expect(z.area).toEqual([
+			[30, 20],
+			[70, 20],
+			[70, 80],
+			[30, 80],
+		]);
 	});
 });
