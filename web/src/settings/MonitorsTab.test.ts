@@ -59,7 +59,7 @@ describe("MonitorsTab", () => {
 	});
 
 	it("codec and sub badges render from boot-time monitorsInfo", () => {
-		seed([monitor("a", "cam")], { a: { videoCodec: "h265", subStream: true } });
+		seed([monitor("a", "cam")], { a: { codec: "h265", hasSubStream: true } });
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		expect(screen.getByText("h265")).toBeTruthy();
 		expect(screen.getByText("sub")).toBeTruthy();

@@ -44,7 +44,7 @@
 	const detectorNames = $derived(Object.keys(detectors ?? {}));
 	const labels = $derived(detectors?.[od.detectorName]?.labels ?? []);
 	const monitorId = $derived(form.id);
-	const hasSub = $derived(uiDataStore.data?.monitorsInfo?.[monitorId]?.subStream === true);
+	const hasSub = $derived(uiDataStore.data?.monitorsInfo?.[monitorId]?.hasSubStream === true);
 
 	const maskArea = $derived(((od.mask as { area?: [number, number][] }).area ?? []) as [number, number][]);
 	const maskEnabled = $derived((od.mask as { enable?: boolean }).enable === true);

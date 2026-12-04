@@ -57,9 +57,12 @@ export interface Account {
 export type AccountMap = Record<string, Omit<Account, "plainPassword">>;
 
 export interface MonitorInfo {
-	videoCodec?: string;
+	codec?: string;
 	audioCodec?: string;
-	subStream?: boolean;
+	hasSubStream?: boolean;
+	enable?: boolean;
+	id?: string;
+	name?: string;
 	[key: string]: unknown;
 }
 

@@ -57,10 +57,10 @@
 							{#if !monitor.enable}
 								<span class="badge badge-disabled">disabled</span>
 							{/if}
-							{#if info?.videoCodec}
-								<span class="badge badge-codec">{info.videoCodec}</span>
+							{#if info?.codec}
+								<span class="badge badge-codec">{info.codec}</span>
 							{/if}
-							{#if info?.subStream}
+							{#if info?.hasSubStream}
 								<span class="badge badge-sub">sub</span>
 							{/if}
 						</span>

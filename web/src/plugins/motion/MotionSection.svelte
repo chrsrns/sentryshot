@@ -78,7 +78,7 @@
 	}
 
 	const monitorId = $derived(form.id);
-	const hasSub = $derived(uiDataStore.data?.monitorsInfo?.[monitorId]?.subStream === true);
+	const hasSub = $derived(uiDataStore.data?.monitorsInfo?.[monitorId]?.hasSubStream === true);
 	const zone = $derived(zones[selectedZone]);
 	const colorMap = ["red", "green", "blue", "yellow", "purple", "orange", "grey", "cyan"];
 </script>

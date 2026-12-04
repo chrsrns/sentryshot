@@ -15,14 +15,14 @@ export default defineConfig({
 	// Vitest runs in node — without the svelte export condition it resolves
 	// the server build and mount() throws lifecycle_function_unavailable.
 	resolve: {
-		conditions: process.env.VITEST ? ["svelte", "browser"] : ["svelte"],
+		conditions: ["svelte", "browser"],
 	},
 	root: resolve(__dirname, "src"),
 	build: {
 		outDir: resolve(__dirname, "assets/dist"),
 		emptyOutDir: true,
 		sourcemap: true,
-		minify: false,
+		minify: "esbuild",
 		rollupOptions: {
 			input: {
 				settings: resolve(__dirname, "src/settings/boot.ts"),
