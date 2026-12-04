@@ -15,7 +15,12 @@ export type RebuildResult =
 
 function deepEqualGroup(a: MonitorGroup | undefined, b: MonitorGroup | undefined): boolean {
 	if (a === undefined || b === undefined) return a === b;
-	return JSON.stringify(a) === JSON.stringify(b);
+	// monitors ordering is not user-meaningful — compare as sets.
+	return (
+		a.id === b.id &&
+		a.name === b.name &&
+		JSON.stringify([...a.monitors].sort()) === JSON.stringify([...b.monitors].sort())
+	);
 }
 
 export function rebuildGroupMap(

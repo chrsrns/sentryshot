@@ -6,7 +6,7 @@ import type { MonitorGroupMap } from "../lib/wire-types";
 
 function groups(entries: [string, string][]): MonitorGroupMap {
 	return Object.fromEntries(
-		entries.map(([id, name]) => [id, { id, name, monitors: {} }]),
+		entries.map(([id, name]) => [id, { id, name, monitors: [] }]),
 	);
 }
 

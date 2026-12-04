@@ -34,6 +34,22 @@
 
 	async function save() {
 		if (saving || !dirty) return;
+		// Server-side charset rules — group ids alphanumeric-only, names
+		// alphanumeric plus dash/underscore, both max 24 chars. Reject
+		// client-side rather than fail the whole-map PUT on one bad row.
+		for (const group of Object.values(working)) {
+			if (!/^[a-zA-Z0-9]{1,24}$/.test(group.id)) {
+				pushToast("error", `group id "${group.id}" — alphanumeric only, max 24 chars`);
+				return;
+			}
+			if (!/^[a-zA-Z0-9_-]{1,24}$/.test(group.name)) {
+				pushToast(
+					"error",
+					`group name "${group.name}" — letters, digits, dash, underscore only, max 24 chars`,
+				);
+				return;
+			}
+		}
 		saving = true;
 		try {
 			const fresh = await client.get<MonitorGroupMap>("api/monitor-groups");
@@ -68,7 +84,7 @@
 
 	function createGroup() {
 		if (!newGroupId || working[newGroupId] !== undefined) return;
-		working[newGroupId] = { id: newGroupId, name: newGroupName || newGroupId, monitors: {} };
+		working[newGroupId] = { id: newGroupId, name: newGroupName || newGroupId, monitors: [] };
 		selected = newGroupId;
 		newGroupId = "";
 		newGroupName = "";
@@ -81,13 +97,9 @@
 	}
 
 	function toggleMonitor(group: MonitorGroup, monitorId: string) {
-		const monitors = { ...group.monitors };
-		if (monitors[monitorId]) {
-			delete monitors[monitorId];
-		} else {
-			monitors[monitorId] = true;
-		}
-		group.monitors = monitors;
+		group.monitors = group.monitors.includes(monitorId)
+			? group.monitors.filter((id) => id !== monitorId)
+			: [...group.monitors, monitorId];
 	}
 </script>
 
@@ -108,7 +120,7 @@
 						onclick={() => (selected = group.id)}
 					>
 						<span class="row-name">{group.name}</span>
-						<span class="badge">{Object.keys(group.monitors).length} monitors</span>
+						<span class="badge">{group.monitors.length} monitors</span>
 					</button>
 				</li>
 			{/each}
@@ -130,7 +142,7 @@
 					<label class="monitor-checkbox">
 						<input
 							type="checkbox"
-							checked={group.monitors[monitor.id] === true}
+							checked={group.monitors.includes(monitor.id)}
 							disabled={saving}
 							onchange={() => toggleMonitor(group, monitor.id)}
 						/>

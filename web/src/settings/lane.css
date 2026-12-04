@@ -715,3 +715,98 @@
 	font-size: 0.85rem;
 	min-width: 3.5em;
 }
+
+/* --- sweep fixes: bare-label panes, unstyled buttons, wizard controls --- */
+
+/* accounts/groups detail panes use bare labels — block column layout
+   matching the form-field pattern (checkbox rows already exempt) */
+.detail-pane > label:not(.monitor-checkbox) {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin-bottom: 0.75rem;
+	font-size: 0.85rem;
+}
+
+.detail-pane > label:not(.monitor-checkbox) input[type="text"],
+.detail-pane > label:not(.monitor-checkbox) input[type="password"] {
+	max-width: 24rem;
+}
+
+.detail-pane label:has(input[type="checkbox"]) {
+	font-size: 1rem;
+	margin-bottom: 0.75rem;
+}
+
+/* form-footer buttons (delete/confirm/cancel in groups+accounts) */
+.form-footer button {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.form-footer button:hover { background: var(--color3); }
+
+.form-footer button:first-child,
+.form-footer .delete-confirm button:first-child {
+	border-color: var(--color-red);
+	color: var(--color-red);
+	background: none;
+}
+
+/* wizard scan button — was browser-default white */
+.wizard-actions button {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.wizard-actions button:hover:not(:disabled) { background: var(--color3); }
+.wizard-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* wizard review checkboxes — centered-above-label looks broken, row them */
+.wizard-step label:has(input[type="checkbox"]) {
+	flex-direction: row !important;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+/* specificity repair — wizard-actions button rule above would strip
+   the primary green from create/patch confirms */
+.wizard-actions .confirm-create,
+.modal-panel .confirm-create,
+.modal-panel .confirm-patch {
+	background: var(--color-green);
+	border-color: var(--color-green);
+	color: var(--color-text);
+	font-weight: 600;
+}
+
+/* bare labels nested inside collapsible sections (groups/accounts panes) —
+   direct-child selector above missed them */
+.detail-pane label:has(input[type="text"], input[type="password"]):not(.form-field) {
+	display: flex;
+	flex-direction: column;
+	gap: 0.25rem;
+	margin-bottom: 0.75rem;
+	font-size: 0.85rem;
+}
+
+.detail-pane label:has(input[type="text"], input[type="password"]):not(.form-field) input {
+	width: 100%;
+	max-width: 24rem;
+}
+
+/* master toolbar add-inputs — placeholder was clipped */
+.master-toolbar input[type="text"] {
+	flex: 1 1 0;
+	min-width: 5rem;
+}

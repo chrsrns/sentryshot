@@ -12,7 +12,7 @@ function seed() {
 		isAdmin: true,
 		monitorsInfo: {},
 		monitorGroups: {
-			g1: { id: "g1", name: "outdoor", monitors: { m1: true } },
+			g1: { id: "g1", name: "outdoor", monitors: ["m1"] },
 		},
 	};
 	monitorsStore.monitors = {
@@ -26,7 +26,7 @@ function mockFetch() {
 		if ((init?.method ?? "get") === "get")
 			return Promise.resolve(
 				new Response(
-					JSON.stringify({ g1: { id: "g1", name: "outdoor", monitors: { m1: true } } }),
+					JSON.stringify({ g1: { id: "g1", name: "outdoor", monitors: ["m1"] } }),
 					{ status: 200 },
 				),
 			);
@@ -68,7 +68,7 @@ describe("GroupsTab", () => {
 			const put = f.mock.calls.find((c) => (c[1]?.method ?? "") === "put");
 			expect(put).toBeDefined();
 			const body = JSON.parse(put![1]!.body as string);
-			expect(body.g1.monitors).toEqual({ m1: true, m2: true });
+			expect(body.g1.monitors).toEqual(["m1", "m2"]);
 		});
 	});
 

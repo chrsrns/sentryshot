@@ -42,7 +42,7 @@ export type MonitorMap = Record<string, Monitor>;
 export interface MonitorGroup {
 	id: string;
 	name: string;
-	monitors: Record<string, boolean>;
+	monitors: string[];
 }
 
 export type MonitorGroupMap = Record<string, MonitorGroup>;
