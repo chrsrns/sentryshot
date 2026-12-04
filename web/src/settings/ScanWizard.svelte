@@ -259,11 +259,10 @@
 				<input type="password" bind:value={scanPass} />
 			</label>
 			<div class="wizard-actions">
-				<button type="button" disabled={scanning} onclick={scan}>
-					{scanning ? "scanning…" : "scan"}
-				</button>
 				{#if scanning}
 					<button type="button" class="scan-cancel" onclick={cancelScan}>cancel scan</button>
+				{:else}
+					<button type="button" onclick={scan}>scan</button>
 				{/if}
 				{#if mode === "create"}
 					<button type="button" class="manual-entry" onclick={manualEntry}>
@@ -271,7 +270,7 @@
 					</button>
 				{/if}
 			</div>
-			{#if scanStatus}
+			{#if scanStatus && scanStatus !== "scanning…"}
 				<div class="scan-status">{scanStatus}</div>
 			{/if}
 		</div>
