@@ -149,7 +149,7 @@
 						type="button"
 						class="master-row"
 						class:selected={selected === group.id}
-						aria-current="page"
+						aria-current={selected === group.id ? "page" : undefined}
 						onclick={() => (selected = group.id)}
 					>
 						<span class="row-name">{group.name}</span>

@@ -201,7 +201,7 @@
 						type="button"
 						class="master-row"
 						class:selected={selected === account.id}
-						aria-current="page"
+						aria-current={selected === account.id ? "page" : undefined}
 						onclick={() => (selected = account.id)}
 					>
 						<span class="row-name">{account.username}</span>

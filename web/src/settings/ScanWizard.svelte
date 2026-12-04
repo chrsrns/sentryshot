@@ -56,6 +56,7 @@
 
 	// review state
 	let newId = $state(randomString(5));
+	const initialId = newId;
 	const idRule = combine(required(), idCharset(), maxLen(24));
 	const idError = $derived(mode === "create" ? idRule(newId) : undefined);
 	let reviewName = $state("");
@@ -69,12 +70,9 @@
 
 	let confirmClose = $state(false);
 
-	const reviewEdited = $derived(
-		step === "review" && (reviewName !== "" || reviewMain !== "" || reviewSub !== ""),
-	);
-
 	// seeded-at-review-entry snapshot — reviewDirty means the user
 	// actually deviated from the prefill, not just that fields hold text.
+	// In create mode the user-editable id counts too.
 	let reviewSeed = $state<[string, string, string, boolean, boolean, string] | undefined>(undefined);
 
 	const reviewDirty = $derived(
@@ -85,7 +83,8 @@
 				reviewSub !== reviewSeed[2] ||
 				reviewAudio !== reviewSeed[3] ||
 				reviewPtz !== reviewSeed[4] ||
-				reviewOnvif !== reviewSeed[5]),
+				reviewOnvif !== reviewSeed[5] ||
+				(mode === "create" && newId !== initialId)),
 	);
 
 	function requestClose() {
@@ -93,7 +92,7 @@
 			pushToast("error", "operation in flight — wait for it to finish");
 			return;
 		}
-		if (reviewEdited) {
+		if (reviewDirty) {
 			confirmClose = true;
 			return;
 		}

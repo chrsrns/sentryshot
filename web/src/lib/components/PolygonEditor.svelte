@@ -117,6 +117,8 @@
 		<polygon points={path} fill={color} fill-opacity="0.25" stroke={color} stroke-width="0.5" />
 	{/if}
 	{#each points as [x, y], i (i)}
+		<!-- svg vertex drag handle — no meaningful ARIA role exists for it. -->
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<circle
 			cx={x}
 			cy={y}
