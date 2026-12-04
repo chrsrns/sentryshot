@@ -892,3 +892,10 @@
 .master-toolbar { flex-wrap: wrap; }
 
 .master-toolbar input[type="text"] { flex: 1 1 7rem; }
+
+/* tabs sit flush on the nav border — rounded bottom corners (inherited
+   from the catch-all button base) curve the active indicator awkwardly */
+.settings-tab {
+	border-radius: var(--radius-md) var(--radius-md) 0 0;
+	border-bottom: 2px solid transparent;
+}
