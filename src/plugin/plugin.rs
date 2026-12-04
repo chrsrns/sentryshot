@@ -71,6 +71,15 @@ pub struct PreLoadedPlugins {
     load_fns: Vec<(String, LoadFn)>,
 }
 
+impl PreLoadedPlugins {
+    /// Names of successfully pre-loaded plugins — the config `[[plugin]]`
+    /// names verbatim, which are the identity used to gate FE sections.
+    /// Captured before the manager takes ownership and drops them.
+    pub fn plugin_names(&self) -> Vec<String> {
+        self.load_fns.iter().map(|(name, _)| name.clone()).collect()
+    }
+}
+
 type LoadFn = fn(app: &dyn Application) -> Arc<dyn Plugin + Send + Sync>;
 
 #[derive(Debug, Error)]
@@ -361,4 +370,30 @@ pub fn get_version2() -> String {
     unsafe { CStr::from_ptr(get_version()) }
         .to_string_lossy()
         .to_string()
+}
+
+#[cfg(test)]
+mod plugin_names_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    fn dummy_load(_app: &dyn Application) -> Arc<dyn Plugin + Send + Sync> {
+        unimplemented!()
+    }
+
+    #[test]
+    fn plugin_names_returns_load_fn_keys_in_order() {
+        let mut pre = PreLoadedPlugins::default();
+        pre.load_fns.push(("motion".to_owned(), dummy_load));
+        pre.load_fns.push(("thumb_scale".to_owned(), dummy_load));
+        assert_eq!(
+            vec!["motion".to_owned(), "thumb_scale".to_owned()],
+            pre.plugin_names()
+        );
+    }
+
+    #[test]
+    fn plugin_names_empty_when_nothing_loaded() {
+        assert!(PreLoadedPlugins::default().plugin_names().is_empty());
+    }
 }

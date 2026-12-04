@@ -118,6 +118,7 @@ pub struct App {
     recdb: Arc<RecDb>,
     eventdb: EventDb,
     router: Router,
+    plugin_names: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -227,6 +228,7 @@ impl App {
                 recdb,
                 eventdb,
                 router,
+                plugin_names: pre_loaded_plugins.plugin_names(),
             },
             pre_loaded_plugins,
         ))
@@ -276,6 +278,7 @@ impl App {
             self.monitor_groups.clone(),
             self.recdb.clone(),
             templates,
+            self.plugin_names.clone(),
             time_zone,
             self.env.flags(),
         ));
