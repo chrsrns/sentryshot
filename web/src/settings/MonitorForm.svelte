@@ -11,6 +11,8 @@
 	import FormField from "../lib/components/FormField.svelte";
 	import PtzPanel from "./PtzPanel.svelte";
 	import ScanWizard from "./ScanWizard.svelte";
+	import { activeSections, validateSections } from "../lib/pluginapi";
+	import "../plugins/thumb_scale/register";
 	import AudioRow from "./AudioRow.svelte";
 
 	let {
@@ -76,6 +78,11 @@
 		if (saving || dirtyCount === 0) return;
 		if (!validateAll()) {
 			pushToast("error", "fix the validation errors first");
+			return;
+		}
+		const sectionError = validateSections(form, uiDataStore.data?.plugins ?? []);
+		if (sectionError !== undefined) {
+			pushToast("error", `${sectionError.plugin}: ${sectionError.error}`);
 			return;
 		}
 		saving = true;
@@ -265,8 +272,14 @@
 		</CollapsibleSection>
 
 		<CollapsibleSection title="Detection">
-			<!-- plugin sections host here (later task) -->
-			<div class="detection-host"></div>
+			<div class="detection-host">
+				{#each activeSections(uiDataStore.data?.plugins ?? []) as section (section.plugin)}
+					{@const SectionComponent = section.component}
+					<CollapsibleSection title={section.title}>
+						<SectionComponent {form} disabled={saving} />
+					</CollapsibleSection>
+				{/each}
+			</div>
 		</CollapsibleSection>
 
 		{#if rescanOpen}
