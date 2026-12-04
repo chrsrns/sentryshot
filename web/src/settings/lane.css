@@ -886,3 +886,9 @@
 }
 
 .toast button:hover { opacity: 1; }
+
+/* groups/accounts toolbars — inputs must not clip placeholders in the
+   narrow master pane; wrap instead of squeezing */
+.master-toolbar { flex-wrap: wrap; }
+
+.master-toolbar input[type="text"] { flex: 1 1 7rem; }

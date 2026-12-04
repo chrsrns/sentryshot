@@ -6,7 +6,7 @@
 	import { newApiClient } from "../lib/api/client";
 	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
 	import { pushToast } from "../lib/toasts.svelte";
-	import { rebuildGroupMap } from "./groups";
+	import { pruneStaleMembers, rebuildGroupMap } from "./groups";
 	import type { MonitorGroup, MonitorGroupMap } from "../lib/wire-types";
 	import { snapshot } from "./snapshot";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
@@ -14,7 +14,13 @@
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
-	let loaded = $state<MonitorGroupMap>(snapshot(uiDataStore.data?.monitorGroups ?? {}));
+	// prune stale member ids (deleted monitors) — picker can only render
+	// existing monitors, and the save below prunes them server-side too.
+	const initial = pruneStaleMembers(
+		snapshot(uiDataStore.data?.monitorGroups ?? {}),
+		monitorsStore.monitors,
+	);
+	let loaded = $state<MonitorGroupMap>(snapshot(initial));
 	let working = $state<MonitorGroupMap>(snapshot(loaded));
 	let selected = $state<string | undefined>(undefined);
 	let saving = $state(false);
@@ -58,6 +64,9 @@
 				return;
 			}
 			const result = rebuildGroupMap(loaded, working, fresh.data);
+			if (result.type === "ok") {
+				result.map = pruneStaleMembers(result.map, monitorsStore.monitors);
+			}
 			if (result.type === "aborted") {
 				pushToast(
 					"error",

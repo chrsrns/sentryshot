@@ -90,3 +90,14 @@ describe("GroupsTab", () => {
 		expect(screen.queryByText("outdoor")).toBeNull();
 	});
 });
+
+describe("stale monitor pruning", () => {
+	it("drops member ids that no longer exist so badge count matches the picker", async () => {
+		const { pruneStaleMembers } = await import("./groups");
+		const pruned = pruneStaleMembers(
+			{ g1: { id: "g1", name: "x", monitors: ["gone", "here"] } },
+			{ here: {} },
+		);
+		expect(pruned.g1?.monitors).toEqual(["here"]);
+	});
+});

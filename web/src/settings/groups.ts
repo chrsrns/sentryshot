@@ -53,3 +53,20 @@ export function rebuildGroupMap(
 	}
 	return { type: "ok", map: out };
 }
+
+// Stale members — a deleted monitor stays referenced in group state
+// server-side. The picker can only render existing monitors, so a
+// stale id inflates the badge count and can never be unchecked.
+// Vanilla pruned them implicitly by rebuilding membership from the
+// checkbox set on every save; pruning at load gives the same result
+// with a consistent count throughout.
+export function pruneStaleMembers(
+	map: MonitorGroupMap,
+	existingMonitors: Record<string, unknown>,
+): MonitorGroupMap {
+	const out = JSON.parse(JSON.stringify(map)) as MonitorGroupMap;
+	for (const group of Object.values(out)) {
+		group.monitors = group.monitors.filter((id) => id in existingMonitors);
+	}
+	return out;
+}
