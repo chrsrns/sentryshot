@@ -94,7 +94,9 @@
 		/>
 	{/if}
 	<div class="detail-pane">
-		{#if selected}
+		{#if !selected}
+			<div class="detail-empty">select a monitor</div>
+		{:else}
 			{#key selected}
 				<MonitorForm
 					monitorId={selected}

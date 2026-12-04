@@ -115,7 +115,9 @@
 		</ul>
 	</div>
 	<div class="detail-pane">
-		{#if selected && working[selected]}
+		{#if !selected}
+			<div class="detail-empty">select a group</div>
+		{:else if working[selected]}
 			{@const group = working[selected]!}
 			<CollapsibleSection title="Group" open>
 				<label>

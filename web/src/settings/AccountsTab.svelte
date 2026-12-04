@@ -189,7 +189,9 @@
 		</ul>
 	</div>
 	<div class="detail-pane">
-		{#if selected && working[selected]}
+		{#if !selected}
+			<div class="detail-empty">select an account</div>
+		{:else if working[selected]}
 			{@const account = working[selected]!}
 			<label>
 				username
