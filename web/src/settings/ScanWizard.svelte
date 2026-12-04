@@ -281,6 +281,7 @@
 			{#if truncated}
 				<div class="scan-warning">scan timed out — partial results</div>
 			{/if}
+			<div class="scan-hint">assign a main stream; sub is optional — click →sub again to unset</div>
 			<ul class="scan-cameras">
 				{#each cameras as cam (cam.ip)}
 					<li class="scan-camera" class:camera-picked={pickedCam === cam}>
@@ -301,7 +302,8 @@
 										<button
 											type="button"
 											class:slot-active={selSub === st}
-											onclick={() => (selSub = st)}>→sub</button
+											onclick={() => (selSub = selSub === st ? undefined : st)}
+											title="sub is optional — click again to unset">→sub</button
 										>
 									</li>
 								{/each}

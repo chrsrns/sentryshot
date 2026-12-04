@@ -810,3 +810,26 @@
 	flex: 1 1 0;
 	min-width: 5rem;
 }
+
+/* wizard streams-step spacing + contrast sweep fixes */
+.wizard-back { margin-bottom: 0.6rem; }
+
+.scan-hint {
+	font-size: 0.82rem;
+	opacity: 0.75;
+	margin-bottom: 0.5rem;
+}
+
+.scan-camera .use-camera { margin-top: 0.5rem; }
+
+.scan-camera ul {
+	margin: 0.4rem 0;
+	padding-left: 0.75rem;
+}
+
+/* active slot: same dark-green as save button → light text, not dark */
+.scan-stream button.slot-active { color: var(--color-text); }
+
+/* stream assignment buttons should not crowd the url text */
+.scan-stream { gap: 0.6rem; }
+.scan-stream button { flex-shrink: 0; }
