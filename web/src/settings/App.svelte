@@ -42,12 +42,15 @@
 		wizardOpen = true;
 	}
 
-	function oncreated(id: string) {
-		// reload monitors so the new one appears in the list.
-		void client.get<Record<string, never>>("api/monitors").then((res) => {
-			if (res.ok) monitorsStore.monitors = res.data;
-		});
-		selectedMonitor = id;
+	async function oncreated(id: string) {
+		// Reload monitors so the new one appears in the list — and only
+		// select once the store actually holds it. Selecting first mounts
+		// the form on an undefined monitor (snapshot JSON.parse crash).
+		const res = await client.get<Record<string, never>>("api/monitors");
+		if (res.ok) monitorsStore.monitors = res.data;
+		if (monitorsStore.monitors[id] !== undefined) {
+			selectedMonitor = id;
+		}
 	}
 </script>
 

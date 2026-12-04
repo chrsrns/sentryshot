@@ -135,3 +135,33 @@ describe("rescanPatch", () => {
 		expect(patch.audio).toBeDefined();
 	});
 });
+
+describe("monitor wire sanitization", () => {
+	it("seedNewMonitor omits subStream when empty — empty string 422s server-side", async () => {
+		const { seedNewMonitor } = await import("./scanwizard");
+		const obj = seedNewMonitor("abc12", {
+			name: "x",
+			sourcertsp: { protocol: "tcp", mainStream: "rtsp://a", subStream: "" },
+		}) as { sourcertsp: Record<string, string> };
+		expect("subStream" in obj.sourcertsp).toBe(false);
+	});
+
+	it("seedNewMonitor keeps subStream when set", async () => {
+		const { seedNewMonitor } = await import("./scanwizard");
+		const obj = seedNewMonitor("abc12", {
+			name: "x",
+			sourcertsp: { protocol: "tcp", mainStream: "rtsp://a", subStream: "rtsp://b" },
+		}) as { sourcertsp: Record<string, string> };
+		expect(obj.sourcertsp.subStream).toBe("rtsp://b");
+	});
+
+	it("sanitizeMonitor strips empty subStream at any depth of the edit flow", async () => {
+		const { sanitizeMonitor } = await import("./scanwizard");
+		const obj = sanitizeMonitor({
+			id: "x",
+			sourcertsp: { protocol: "tcp", mainStream: "rtsp://a", subStream: "" },
+		}) as { sourcertsp: Record<string, string> };
+		expect("subStream" in obj.sourcertsp).toBe(false);
+		expect(obj.sourcertsp.mainStream).toBe("rtsp://a");
+	});
+});

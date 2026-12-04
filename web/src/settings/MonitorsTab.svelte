@@ -94,7 +94,9 @@
 		/>
 	{/if}
 	<div class="detail-pane">
-		{#if !selected}
+		{#if !selected || monitorsStore.monitors[selected] === undefined}
+			<!-- selected id not yet in the store (create-reload race or a
+			     concurrent deletion) — never mount the form on undefined -->
 			<div class="detail-empty">select a monitor</div>
 		{:else}
 			{#key selected}

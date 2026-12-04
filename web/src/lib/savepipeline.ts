@@ -8,6 +8,7 @@
 
 import type { ApiClient } from "./api/client";
 import type { MonitorMap } from "./wire-types";
+import { sanitizeMonitor } from "../settings/scanwizard";
 
 export type Path = string[];
 
@@ -136,8 +137,10 @@ export async function saveMonitor(
 	const dirtyPaths = computeDirtyPaths(loadedBase, formState);
 	const merged = applyOverlay(formState, freshConfig, dirtyPaths);
 
-	// 4 — conditional PUT.
-	const put = await client.put(`api/monitor?expect=update`, merged);
+	// 4 — conditional PUT. sanitize: a user-cleared subStream is "" in
+	// form state but must reach the server as an absent key — empty
+	// string fails URL deserialization with a 422.
+	const put = await client.put(`api/monitor?expect=update`, sanitizeMonitor(merged as Record<string, unknown>));
 	if (!put.ok) {
 		return { type: "saveError", cause: put.error.body, status: put.error.status };
 	}

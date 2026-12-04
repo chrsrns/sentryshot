@@ -115,13 +115,24 @@ export function streamWarnings(picked: (ScanStream | undefined)[]): string[] {
 	];
 }
 
+// The server deserializes subStream as a URL when the key is present —
+// an empty string is a parse failure (422), not "unset". Omit the key.
+export function sanitizeMonitor(obj: Record<string, unknown>): Record<string, unknown> {
+	const out = JSON.parse(JSON.stringify(obj)) as Record<string, unknown>;
+	const rtsp = out.sourcertsp as Record<string, unknown> | undefined;
+	if (rtsp !== undefined && rtsp.subStream === "") {
+		delete rtsp.subStream;
+	}
+	return out;
+}
+
 // Create mode seeds a COMPLETE monitor object — the server Config has
 // no serde defaults, so a partial prefill PUT is rejected at extraction.
 export function seedNewMonitor(
 	id: string,
 	prefill: WizardPrefill,
 ): Record<string, unknown> {
-	return {
+	return sanitizeMonitor({
 		id,
 		name: prefill.name,
 		enable: true,
@@ -131,7 +142,7 @@ export function seedNewMonitor(
 		sourcertsp: prefill.sourcertsp,
 		ptz: prefill.ptz ?? { enable: false, onvifAddr: "" },
 		audio: prefill.audio ?? { enable: false },
-	};
+	});
 }
 
 // Rescan patch — streams/caps/prefills only. id and untouched config
