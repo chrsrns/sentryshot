@@ -406,6 +406,71 @@ mod tests {
         assert!(matches!(err, AuthAccountSetError::PasswordMissing()));
     }
 
+    fn expectation_req(id_str: &str) -> AccountSetRequest {
+        AccountSetRequest {
+            id: id(id_str),
+            username: name("x"),
+            plain_password: Some("pass".to_owned()),
+            is_admin: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_update_on_existing_ok() {
+        let (_temp_dir, auth) = new_test_auth();
+        let created = auth
+            .account_set(expectation_req("aaaaaaaaaaaaaaaa"), AccountExpectation::Update)
+            .await
+            .unwrap();
+        assert!(!created);
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_update_on_missing_conflicts() {
+        let (_temp_dir, auth) = new_test_auth();
+        let err = auth
+            .account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::Update)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthAccountSetError::UpdateButMissing(_)));
+        assert!(!auth.accounts().await.contains_key(&id("zzzzzzzzzzzzzzzz")));
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_create_on_new_ok() {
+        let (_temp_dir, auth) = new_test_auth();
+        let created = auth
+            .account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::Create)
+            .await
+            .unwrap();
+        assert!(created);
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_create_on_existing_conflicts() {
+        let (_temp_dir, auth) = new_test_auth();
+        let err = auth
+            .account_set(expectation_req("aaaaaaaaaaaaaaaa"), AccountExpectation::Create)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthAccountSetError::CreateButExists(_)));
+    }
+
+    #[tokio::test]
+    async fn test_account_set_expect_none_legacy_upsert() {
+        let (_temp_dir, auth) = new_test_auth();
+        assert!(
+            auth.account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::None)
+                .await
+                .unwrap()
+        );
+        assert!(
+            !auth.account_set(expectation_req("zzzzzzzzzzzzzzzz"), AccountExpectation::None)
+                .await
+                .unwrap()
+        );
+    }
+
     #[tokio::test]
     async fn test_auth_account_delete() {
         let (_temp_dir, auth) = new_test_auth();
