@@ -5,6 +5,7 @@
 	import { newApiClient } from "../lib/api/client";
 	import MonitorsTab from "./MonitorsTab.svelte";
 	import ScanWizard from "./ScanWizard.svelte";
+	import GroupsTab from "./GroupsTab.svelte";
 	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
@@ -50,7 +51,7 @@
 	{#if tab === "monitors"}
 		<MonitorsTab bind:selected={selectedMonitor} onadd={addMonitor} />
 	{:else if tab === "groups"}
-		<div class="tab-placeholder">groups</div>
+		<GroupsTab />
 	{:else}
 		<div class="tab-placeholder">accounts</div>
 	{/if}
