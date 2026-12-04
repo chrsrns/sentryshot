@@ -7,7 +7,7 @@ use axum::{
 use bytesize::ByteSize;
 use common::{
     ArcAuth, ArcLogger, ArcStorage, DynEnvConfig, EnvConfig, ILogger, LogEntry, LogLevel,
-    monitor::{ArcMonitorManager, ArcStreamer, IMonitorManager},
+    monitor::{ArcMonitorManager, ArcStreamer, IMonitorManager, MonitorExpectation},
     time::Duration,
 };
 use env::{EnvConf, EnvConfigNewError};
@@ -695,5 +695,5 @@ async fn persist_audio_marks(
     else {
         return;
     };
-    drop(monitors.monitor_set(stored).await);
+    drop(monitors.monitor_set(stored, MonitorExpectation::None).await);
 }

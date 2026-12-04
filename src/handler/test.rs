@@ -75,8 +75,8 @@ mod ptz {
     use common::{
         MonitorId,
         monitor::{
-            IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorInfo,
-            MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
+            IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorExpectation,
+            MonitorInfo, MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
         },
     };
     use http::StatusCode;
@@ -102,6 +102,7 @@ mod ptz {
         async fn monitor_set(
             &self,
             config: MonitorConfig,
+            _expectation: MonitorExpectation,
         ) -> Option<Result<bool, MonitorSetError>> {
             *self.config.lock().unwrap() = Some(config.clone());
             self.saved.lock().unwrap().push(config);
@@ -661,7 +662,7 @@ mod audio_tests {
     use axum::extract::{Query, State};
     use common::{
         MonitorId,
-        monitor::{MonitorConfig, MonitorConfigs, MonitorSetError},
+        monitor::{MonitorConfig, MonitorConfigs, MonitorExpectation, MonitorSetError},
     };
     use http::{HeaderMap, HeaderValue, StatusCode, header};
     use std::{
@@ -685,6 +686,7 @@ mod audio_tests {
         async fn monitor_set(
             &self,
             config: MonitorConfig,
+            _expectation: MonitorExpectation,
         ) -> Option<Result<bool, MonitorSetError>> {
             *self.config.lock().unwrap() = Some(config.clone());
             self.saved.lock().unwrap().push(config);
@@ -1240,4 +1242,179 @@ async fn test_hls_handler_muxer_not_found() {
     .await;
 
     assert_eq!(StatusCode::NOT_FOUND, resp.status());
+}
+
+// monitor_put_handler conditional-expectation tests — the atomicity
+// itself is actor-tested in the monitor crate; these cover the query
+// parsing and status mapping glue.
+#[cfg(test)]
+mod monitor_put_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::{MonitorLifecycleState, MonitorPutQuery, monitor_put_handler};
+    use async_trait::async_trait;
+    use axum::{
+        extract::{Query, State},
+        response::Response,
+    };
+    use audio;
+    use common::{
+        MonitorId,
+        monitor::{
+            IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorExpectation,
+            MonitorInfo, MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
+        },
+    };
+    use http::StatusCode;
+    use std::{
+        collections::HashMap,
+        sync::{Arc, Mutex},
+    };
+
+    type Seen = Arc<Mutex<Vec<MonitorExpectation>>>;
+
+    struct CapturingManager {
+        seen: Seen,
+        update_missing: bool,
+        create_exists: bool,
+    }
+
+    #[async_trait]
+    impl IMonitorManager for CapturingManager {
+        async fn monitor_restart(
+            &self,
+            _id: MonitorId,
+        ) -> Option<Result<(), MonitorRestartError>> {
+            unimplemented!()
+        }
+        async fn monitor_set(
+            &self,
+            _config: MonitorConfig,
+            expectation: MonitorExpectation,
+        ) -> Option<Result<bool, MonitorSetError>> {
+            self.seen.lock().unwrap().push(expectation);
+            let id: MonitorId = "m1".to_owned().try_into().unwrap();
+            if self.update_missing {
+                return Some(Err(MonitorSetError::UpdateButMissing(id)));
+            }
+            if self.create_exists {
+                return Some(Err(MonitorSetError::CreateButExists(id)));
+            }
+            Some(Ok(false))
+        }
+        async fn monitor_set_and_restart(
+            &self,
+            _config: MonitorConfig,
+        ) -> Option<Result<bool, MonitorSetAndRestartError>> {
+            unimplemented!()
+        }
+        async fn monitor_delete(&self, _id: MonitorId) -> Option<Result<(), MonitorDeleteError>> {
+            unimplemented!()
+        }
+        async fn monitors_info(&self) -> Option<HashMap<MonitorId, MonitorInfo>> {
+            unimplemented!()
+        }
+        async fn monitor_config(&self, _id: MonitorId) -> Option<Option<MonitorConfig>> {
+            Some(None)
+        }
+        async fn monitor_configs(&self) -> Option<MonitorConfigs> {
+            unimplemented!()
+        }
+        async fn monitor_unmark_audio(
+            &self,
+            _id: MonitorId,
+            _names: Vec<String>,
+        ) -> Option<Result<(), MonitorSetError>> {
+            unimplemented!()
+        }
+    }
+
+    fn harness(update_missing: bool, create_exists: bool) -> (State<MonitorLifecycleState>, Seen) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let service = Arc::new(audio::AudioService::new(
+            Arc::new(|url, alt, cfg| {
+                let client: audio::ArcAudioClient =
+                    Arc::new(audio::RtspAudioClient::new(url, alt, cfg));
+                client
+            }),
+            Arc::new(|_id: MonitorId, _marks: Vec<String>| Box::pin(async move {})),
+            Arc::new(|_id: MonitorId, _names: Vec<String>| Box::pin(async move {})),
+        ));
+        (
+            State(MonitorLifecycleState {
+                monitors: Arc::new(CapturingManager {
+                    seen: seen.clone(),
+                    update_missing,
+                    create_exists,
+                }),
+                audio: service,
+            }),
+            seen,
+        )
+    }
+
+    fn put_config() -> MonitorConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "m1", "name": "m", "enable": false,
+            "source": "rtsp",
+            "sourcertsp": {"protocol": "tcp", "mainStream": "rtsp://x1"},
+            "alwaysRecord": false, "videoLength": 0.0,
+        }))
+        .unwrap()
+    }
+
+    async fn put(state: State<MonitorLifecycleState>, expect: Option<&str>) -> Response {
+        monitor_put_handler(
+            state,
+            Query(MonitorPutQuery {
+                expect: expect.map(str::to_owned),
+            }),
+            axum::Json(put_config()),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn invalid_expect_is_400() {
+        let (state, _seen) = harness(false, false);
+        let resp = put(state, Some("bogus")).await;
+        assert_eq!(StatusCode::BAD_REQUEST, resp.status());
+    }
+
+    #[tokio::test]
+    async fn absent_expect_passes_none_and_200() {
+        let (state, seen) = harness(false, false);
+        let resp = put(state, None).await;
+        assert_eq!(StatusCode::OK, resp.status());
+        assert_eq!(vec![MonitorExpectation::None], *seen.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn expect_update_passes_through() {
+        let (state, seen) = harness(false, false);
+        let resp = put(state, Some("update")).await;
+        assert_eq!(StatusCode::OK, resp.status());
+        assert_eq!(vec![MonitorExpectation::Update], *seen.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn expect_create_passes_through() {
+        let (state, seen) = harness(false, false);
+        let resp = put(state, Some("create")).await;
+        assert_eq!(StatusCode::OK, resp.status());
+        assert_eq!(vec![MonitorExpectation::Create], *seen.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn update_missing_is_409() {
+        let (state, _seen) = harness(true, false);
+        let resp = put(state, Some("update")).await;
+        assert_eq!(StatusCode::CONFLICT, resp.status());
+    }
+
+    #[tokio::test]
+    async fn create_exists_is_409() {
+        let (state, _seen) = harness(false, true);
+        let resp = put(state, Some("create")).await;
+        assert_eq!(StatusCode::CONFLICT, resp.status());
+    }
 }

@@ -1194,8 +1194,8 @@ mod tests {
     // --- enable/disable handlers ---
 
     use common::monitor::{
-        IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorInfo,
-        MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
+        IMonitorManager, MonitorConfig, MonitorConfigs, MonitorDeleteError, MonitorExpectation,
+        MonitorInfo, MonitorRestartError, MonitorSetAndRestartError, MonitorSetError,
     };
 
     struct StubManager {
@@ -1215,6 +1215,7 @@ mod tests {
         async fn monitor_set(
             &self,
             _config: MonitorConfig,
+            _expectation: MonitorExpectation,
         ) -> Option<Result<bool, MonitorSetError>> {
             unimplemented!()
         }
