@@ -26,13 +26,13 @@ use common::{
 };
 use plugin::{
     Application, Plugin, PreLoadPlugin,
-    types::{Assets, Router},
+    types::Router,
 };
 use sentryshot_convert::{
     ConvertError, Frame, NewConverterError, PixelFormat, PixelFormatConverter,
 };
 use sentryshot_util::ImageCopyToBufferError;
-use std::{borrow::Cow, ffi::c_char, sync::Arc, time::Duration};
+use std::{ffi::c_char, sync::Arc, time::Duration};
 use thiserror::Error;
 use tokio::runtime::Handle;
 use tokio_util::{sync::CancellationToken, task::task_tracker::TaskTrackerToken};
@@ -72,21 +72,8 @@ pub struct MotionPlugin {
     monitor_manager: ArcMonitorManager,
 }
 
-const MOTION_MJS_FILE: &[u8] = include_bytes!("./js/motion.js");
-
 #[async_trait]
 impl Plugin for MotionPlugin {
-    #[allow(clippy::unwrap_used)]
-    fn edit_assets(&self, assets: &mut Assets) {
-        let js = assets["scripts/settings.js"].to_vec();
-        *assets.get_mut("scripts/settings.js").unwrap() = Cow::Owned(modify_settings_js(js));
-
-        assets.insert(
-            "scripts/motion.js".to_owned(),
-            Cow::Borrowed(MOTION_MJS_FILE),
-        );
-    }
-
     async fn on_monitor_start(&self, token: CancellationToken, monitor: ArcMonitor) {
         let msg_logger = Arc::new(MotionLogger {
             logger: self.logger.clone(),
@@ -346,19 +333,6 @@ fn convert_frame(raw_frame: &mut Vec<u8>, frame_buf: &Frame) -> Result<(), Conve
     Ok(())
 }
 
-#[allow(clippy::unwrap_used)]
-fn modify_settings_js(tpl: Vec<u8>) -> Vec<u8> {
-    const IMPORT_STATEMENT: &str = "import { motion } from \"./motion.js\";";
-    const TARGET: &str = "/* SETTINGS_LAST_MONITOR_FIELD */";
-
-    let tpl = String::from_utf8(tpl).unwrap();
-    let tpl = tpl.replace(
-        TARGET,
-        &("monitorFields.motion = motion(getMonitorId);\n".to_owned() + TARGET),
-    );
-    let tpl = IMPORT_STATEMENT.to_owned() + &tpl;
-    tpl.as_bytes().to_owned()
-}
 
 #[derive(Clone)]
 struct HandlerState {

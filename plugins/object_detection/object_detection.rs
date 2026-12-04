@@ -31,7 +31,7 @@ use http_body_util::BodyExt;
 use plugin::{
     Application, Plugin, PreLoadPlugin,
     object_detection::{ArcDetector, DetectorName},
-    types::{Assets, Router},
+    types::Router,
 };
 use sentryshot_convert::{
     ConvertError, Frame, NewConverterError, PixelFormat, PixelFormatConverter,
@@ -40,9 +40,7 @@ use sentryshot_filter::{CropError, PadError, crop, pad};
 use sentryshot_scale::{CreateScalerError, Scaler, ScalerError};
 use sentryshot_util::ImageCopyToBufferError;
 use serde_json::Value;
-use std::{
-    borrow::Cow,
-    ffi::c_char,
+use std::{    ffi::c_char,
     future::Future,
     num::{NonZeroU16, NonZeroU32, TryFromIntError},
     sync::Arc,
@@ -137,29 +135,8 @@ impl ObjectDetectionPlugin {
     }
 }
 
-const TFLITE_MJS_FILE: &[u8] = include_bytes!("./js/objectDetection.js");
-
 #[async_trait]
 impl Plugin for ObjectDetectionPlugin {
-    fn edit_assets(&self, assets: &mut Assets) {
-        let detectors = self.detector_manager.detectors();
-        let detectors_json = serde_json::to_string_pretty(detectors).expect("infallible");
-
-        let js = assets["scripts/settings.js"].to_vec();
-        *assets.get_mut("scripts/settings.js").expect("exist") = Cow::Owned(modify_settings_js(js));
-
-        assets.insert(
-            "scripts/objectDetection.js".to_owned(),
-            Cow::Owned(
-                String::from_utf8(TFLITE_MJS_FILE.to_owned())
-                    .expect("js file should be valid utf8")
-                    .replace("$detectorsJSON", &detectors_json)
-                    .as_bytes()
-                    .to_owned(),
-            ),
-        );
-    }
-
     async fn on_monitor_start(&self, token: CancellationToken, monitor: ArcMonitor) {
         let msg_logger = Arc::new(ObjectDetectionMsgLogger {
             logger: self.logger.clone(),
@@ -713,19 +690,6 @@ fn parse_detections(
         });
     }
     Ok(parsed)
-}
-
-fn modify_settings_js(tpl: Vec<u8>) -> Vec<u8> {
-    const IMPORT_STATEMENT: &str = "import { objectDetection } from \"./objectDetection.js\";";
-    const TARGET: &str = "/* SETTINGS_LAST_MONITOR_FIELD */";
-
-    let tpl = String::from_utf8(tpl).expect("template should be valid utf8");
-    let tpl = tpl.replace(
-        TARGET,
-        &("monitorFields.objectDetection = objectDetection(getMonitorId);\n".to_owned() + TARGET),
-    );
-    let tpl = IMPORT_STATEMENT.to_owned() + &tpl;
-    tpl.as_bytes().to_owned()
 }
 
 struct ObjectDetectionMsgLogger {

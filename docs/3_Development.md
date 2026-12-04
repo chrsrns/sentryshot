@@ -104,6 +104,14 @@ npm run test-svelte   # vitest
 npm run svelte-check  # strict typecheck
 ```
 
+Settings page is fully migrated: `web/templates/settings.tpl` loads only
+`assets/dist/settings.js`. The vanilla `web/assets/scripts/settings.js` is
+deleted and the plugin `edit_assets` splice ABI
+(`/* SETTINGS_LAST_MONITOR_FIELD */`) is gone — plugins contribute monitor
+sections through the typed `registerMonitorSection` API in
+`web/src/lib/pluginapi.ts` (in-repo examples: `web/src/plugins/`).
+Out-of-tree plugins relying on the splice ABI must port.
+
 `make run`/`build`/`ci` run the vite build before cargo automatically and
 fail closed if `web/assets/dist/settings.js` is missing afterwards. The
 local toolbox flow (`cargo build` bypassing make) does not — run

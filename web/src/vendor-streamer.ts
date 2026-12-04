@@ -5,7 +5,7 @@
 // single typed entry point without rewriting the ingest pipeline.
 
 // @ts-expect-error — vendored vanilla module, typed surface declared below.
-import { newStreamer as vendored } from "../../assets/scripts/components/streamer.js";
+import { newStreamer as vendored } from "../assets/scripts/components/streamer.js";
 
 export interface StreamerMonitor {
 	id: string;
