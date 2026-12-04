@@ -12,7 +12,8 @@ use axum::{
     extract::{Path, State},
     http::{StatusCode, uri::InvalidUri},
     response::{IntoResponse, Response},
-    routing::patch,
+    Json,
+    routing::{get, patch},
 };
 use common::{
     ArcLogger, ArcMsgLogger, Detection, Detections, DynEnvConfig, DynError, Event, LogEntry,
@@ -175,6 +176,9 @@ impl Plugin for ObjectDetectionPlugin {
             logger: self.logger.clone(),
             monitor_manager: self.monitor_manager.clone(),
         };
+        let detectors = Arc::new(
+            serde_json::to_value(self.detector_manager.detectors()).expect("detectors serialize"),
+        );
         router
             .route_admin(
                 "/api/monitor/{id}/object-detection/enable",
@@ -183,6 +187,10 @@ impl Plugin for ObjectDetectionPlugin {
             .route_admin(
                 "/api/monitor/{id}/object-detection/disable",
                 patch(disable_handler).with_state(state),
+            )
+            .route_admin(
+                "/api/object-detection/detectors",
+                get(detectors_handler).with_state(detectors),
             )
     }
 
@@ -851,6 +859,14 @@ struct HandlerState {
     monitor_manager: ArcMonitorManager,
 }
 
+// Detector list endpoint — the configuration is static once the plugin
+// loads, so the handler serves an Arc snapshot taken at route time.
+// Replaces the `$detectorsJSON` asset-text injection: the section
+// fetches when active instead of the server rewriting asset bytes.
+async fn detectors_handler(State(detectors): State<Arc<serde_json::Value>>) -> Response {
+    Json(detectors.as_ref().clone()).into_response()
+}
+
 async fn enable_handler(
     State(s): State<HandlerState>,
     Path(monitor_id): Path<MonitorId>,
@@ -1290,6 +1306,13 @@ mod tests {
     }
 
     #[tokio::test]
+    #[tokio::test]
+    async fn test_detectors_handler_serves_snapshot() {
+        let detectors = std::sync::Arc::new(serde_json::json!({"cpu": {"width": 300}}));
+        let resp = detectors_handler(State(detectors)).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
     async fn test_enable_handler() {
         // Monitor not found.
         let state = handler_state(None, 0);

@@ -14,6 +14,7 @@
 	import { activeSections, validateSections } from "../lib/pluginapi";
 	import "../plugins/thumb_scale/register";
 	import "../plugins/motion/register";
+	import "../plugins/object_detection/register";
 	import AudioRow from "./AudioRow.svelte";
 
 	let {

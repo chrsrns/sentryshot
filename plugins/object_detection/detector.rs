@@ -61,7 +61,7 @@ struct RawDetectorConfigEdgeTpu {
     device: String,
 }
 
-type DetectorConfigs = HashMap<DetectorName, DetectorConfig>;
+pub(crate) type DetectorConfigs = HashMap<DetectorName, DetectorConfig>;
 
 #[derive(Debug, Serialize)]
 pub(crate) struct DetectorConfig {
