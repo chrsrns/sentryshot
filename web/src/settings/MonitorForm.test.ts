@@ -97,8 +97,8 @@ describe("MonitorForm", () => {
 		let resolveRestart: ((r: Response) => void) | undefined;
 		vi.mocked(fetch).mockImplementation((url: string) => {
 			if (url.includes("restart"))
-				return new Promise<Response>((res) => {
-					resolveRestart = res;
+				return new Promise<Response>((resolve) => {
+					resolveRestart = resolve;
 				});
 			return Promise.resolve(
 				url.includes("api/monitors")

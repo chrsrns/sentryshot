@@ -11,13 +11,13 @@ registerMonitorSection({
 	component: ObjectDetectionSection,
 	validate: (form: Monitor) => {
 		const od = form.objectDetection as { feedRate?: number; duration?: number } | undefined;
-		if (od === undefined) return undefined;
+		if (od === undefined) return;
 		if (typeof od.feedRate === "number" && od.feedRate < 0) {
 			return "feed rate must be positive";
 		}
 		if (typeof od.duration === "number" && od.duration < 0) {
 			return "trigger duration must be positive";
 		}
-		return undefined;
+		
 	},
 });

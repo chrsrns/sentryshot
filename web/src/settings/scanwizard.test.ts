@@ -29,7 +29,7 @@ describe("randomString", () => {
 	it("5 chars from the vanilla charset", () => {
 		const s = randomString(5);
 		expect(s).toHaveLength(5);
-		expect(s).toMatch(/^[23456789abcdefghjkmnpqrstuvwxyz]+$/);
+		expect(s).toMatch(/^[2-9a-hjkmnp-z]+$/);
 	});
 });
 

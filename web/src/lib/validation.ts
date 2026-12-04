@@ -28,7 +28,7 @@ export function numberInRange(min: number, max: number): Rule {
 
 export function rtspUrl(): Rule {
 	return (v) => {
-		if (v === "") return undefined; // emptiness is `required`'s job
+		if (v === "") return; // emptiness is `required`'s job
 		try {
 			const u = new URL(v);
 			return u.protocol === "rtsp:" ? undefined : "must be an rtsp:// url";
@@ -44,6 +44,6 @@ export function combine(...rules: Rule[]): Rule {
 			const err = rule(v);
 			if (err !== undefined) return err;
 		}
-		return undefined;
+		
 	};
 }

@@ -42,7 +42,7 @@ export function randomString(length: number): string {
 }
 
 export function maskUrlPassword(url: string): string {
-	return url.replace(/^(rtsp:\/\/[^:/@]+:)[^@]*@/, "$1***@");
+	return url.replace(/^(rtsp:\/\/[^/:@]+:)[^@]*@/, "$1***@");
 }
 
 // ASCII punct/whitespace strip; keeps unicode letters. 64-byte UTF-8
@@ -140,7 +140,7 @@ export function seedNewMonitor(
 export function rescanPatch(prefill: WizardPrefill): Record<string, unknown> {
 	return {
 		sourcertsp: prefill.sourcertsp,
-		...(prefill.audio !== undefined ? { audio: prefill.audio } : {}),
-		...(prefill.ptz !== undefined ? { ptz: prefill.ptz } : {}),
+		...(prefill.audio === undefined ? {} : { audio: prefill.audio }),
+		...(prefill.ptz === undefined ? {} : { ptz: prefill.ptz }),
 	};
 }

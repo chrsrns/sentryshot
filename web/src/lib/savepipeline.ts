@@ -144,7 +144,7 @@ export async function saveMonitor(
 
 	// 5 — awaited restart. 404 here means the monitor vanished between
 	// PUT and restart — deletion, not an old-config copy.
-	const restart = await client.post(`api/monitor/restart?id=${monitorId}`, undefined);
+	const restart = await client.post(`api/monitor/restart?id=${monitorId}`);
 	if (!restart.ok) {
 		return { type: "savedNotRunning", deleted: restart.error.status === 404 };
 	}
@@ -158,7 +158,7 @@ export async function retryRestart(
 	client: ApiClient,
 	monitorId: string,
 ): Promise<"ok" | "failed" | "deleted"> {
-	const restart = await client.post(`api/monitor/restart?id=${monitorId}`, undefined);
+	const restart = await client.post(`api/monitor/restart?id=${monitorId}`);
 	if (restart.ok) return "ok";
 	return restart.error.status === 404 ? "deleted" : "failed";
 }

@@ -55,7 +55,7 @@ export function newDirtyTracker(): DirtyTracker {
 
 	function addPath(path: Path) {
 		// Drop any children already marked — the parent subsumes them.
-		for (const key of [...dirty]) {
+		for (const key of dirty) {
 			if (isPrefix(path, keyToPath(key))) dirty.delete(key);
 		}
 		dirty.add(pathKey(path));
@@ -73,14 +73,14 @@ export function newDirtyTracker(): DirtyTracker {
 		},
 
 		revert(path: Path) {
-			for (const key of [...dirty]) {
+			for (const key of dirty) {
 				if (isPrefix(path, keyToPath(key))) dirty.delete(key);
 			}
 		},
 
 		count: () => dirty.size,
 
-		paths: () => [...dirty].map(keyToPath),
+		paths: () => [...dirty].map((k) => keyToPath(k)),
 
 		clear: () => dirty.clear(),
 

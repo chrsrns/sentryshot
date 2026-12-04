@@ -11,13 +11,13 @@ registerMonitorSection({
 	component: MotionSection,
 	validate: (form: Monitor) => {
 		const m = form.motion as { feedRate?: number; duration?: number } | undefined;
-		if (m === undefined) return undefined;
+		if (m === undefined) return;
 		if (typeof m.feedRate === "number" && (m.feedRate < 0 || m.feedRate > 60)) {
 			return "feed rate out of range (0-60)";
 		}
 		if (typeof m.duration === "number" && m.duration < 0) {
 			return "trigger duration must be positive";
 		}
-		return undefined;
+		
 	},
 });

@@ -10,10 +10,10 @@ function docWithUiData(json: string): Document {
 	script.type = "application/json";
 	script.id = "ui-data";
 	script.textContent = json;
-	doc.body.appendChild(script);
+	doc.body.append(script);
 	const content = doc.createElement("div");
 	content.id = "content";
-	doc.body.appendChild(content);
+	doc.body.append(content);
 	return doc;
 }
 

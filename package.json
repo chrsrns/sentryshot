@@ -4,9 +4,9 @@
   "scripts": {
     "test": "NODE_OPTIONS=--experimental-vm-modules jest --reporters=default --reporters=jest-junit",
     "cover": "NODE_OPTIONS=--experimental-vm-modules jest --coverage",
-    "format": "npx prettier -w './{,!(.cache|coverage)/**/!(vendor)/}*.{js,mjs,css,ts,svelte}'",
-    "lint-js": "npx eslint './{,!(.cache|coverage)/**/!(vendor)/}*.{js,mjs,ts}' --cache=true --cache-location=./node_modules/.cache/eslint",
-    "lint-js-fix": "npx eslint --fix './{,!(.cache|coverage)/**/!(vendor)/}*.{js,mjs}' --fix --cache=true --cache-location=./node_modules/.cache/eslint",
+    "format": "npx prettier -w './{,!(.cache|coverage)/**/!(vendor|dist)/}*.{js,mjs,css,ts,svelte}'",
+    "lint-js": "npx eslint './{,!(.cache|coverage|ss-run)/**/!(vendor|dist)/}*.{js,mjs,ts}' --cache=true --cache-location=./node_modules/.cache/eslint",
+    "lint-js-fix": "npx eslint --fix './{,!(.cache|coverage|ss-run)/**/!(vendor|dist)/}*.{js,mjs}' --fix --cache=true --cache-location=./node_modules/.cache/eslint",
     "lint-css": "npx stylelint './{,!(.cache|coverage)/**/!(vendor)/}*.css' --cache=true --cache-location=./node_modules/.cache/stylelint",
     "lint-css-fix": "npx stylelint './{,!(.cache|coverage)/**/!(vendor)/}*.css' --fix --cache=true --cache-location=./node_modules/.cache/stylelint",
     "ts": "npx tsc ./plugins/**/**/**.js ./web/**/**/**.js --lib es2021 --allowJs --checkJs --noEmit --downlevelIteration",
@@ -154,7 +154,8 @@
           "compat/compat": "off"
         }
       }
-    ]
+    ],
+    "root": true
   },
   "stylelint": {
     "extends": [
