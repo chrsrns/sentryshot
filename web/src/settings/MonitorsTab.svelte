@@ -2,6 +2,7 @@
 	import { monitorsStore } from "../lib/state/stores.svelte";
 	import { uiDataStore } from "../lib/state/stores.svelte";
 	import type { Monitor } from "../lib/wire-types";
+	import MonitorForm from "./MonitorForm.svelte";
 
 	let {
 		selected = $bindable<string | undefined>(undefined),
@@ -69,6 +70,13 @@
 		</ul>
 	</div>
 	<div class="detail-pane">
-		<!-- edit form lands here in the next task -->
+		{#if selected}
+			{#key selected}
+				<MonitorForm
+					monitorId={selected}
+					ondeleted={() => (selected = undefined)}
+				/>
+			{/key}
+		{/if}
 	</div>
 </div>

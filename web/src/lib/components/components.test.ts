@@ -43,9 +43,10 @@ describe("Modal", () => {
 });
 
 describe("DirtyBar", () => {
-	it("renders nothing when clean", () => {
+	it("renders disabled buttons when clean", () => {
 		render(DirtyBar, { props: { count: 0, onsave: () => {}, ondiscard: () => {} } });
-		expect(document.querySelector(".dirty-bar")).toBeNull();
+		expect(document.querySelector(".dirty-bar")).not.toBeNull();
+		expect(document.querySelector(".dirty-save")).toHaveProperty("disabled", true);
 	});
 
 	it("shows count and wires buttons", async () => {
