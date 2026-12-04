@@ -833,3 +833,13 @@
 /* stream assignment buttons should not crowd the url text */
 .scan-stream { gap: 0.6rem; }
 .scan-stream button { flex-shrink: 0; }
+
+/* cancel scan = danger action — red treatment matching delete buttons */
+.scan-cancel,
+.wizard-actions .scan-cancel {
+	border-color: var(--color-red);
+	color: var(--color-red);
+	background: none;
+}
+
+.scan-cancel:hover { background: var(--color2); }
