@@ -29,8 +29,8 @@ function networkError(): { ok: false; error: ApiError } {
 
 export interface ApiClient {
 	get<T>(url: string, opts?: { csrf?: boolean }): Promise<Result<T>>;
-	post(url: string, body: unknown): Promise<WriteResult>;
-	postJson<T>(url: string, body: unknown): Promise<GetResult<T>>;
+	post(url: string, body?: unknown): Promise<WriteResult>;
+	postJson<T>(url: string, body: unknown): Promise<Result<T>>;
 	put(url: string, body: unknown): Promise<WriteResult>;
 	delete(url: string): Promise<WriteResult>;
 }
@@ -57,7 +57,7 @@ export function newApiClient(csrfToken: string): ApiClient {
 			return { ok: true, status: 200, data: (await response.json()) as T };
 		},
 
-		async postJson<T>(url: string, body: unknown): Promise<GetResult<T>> {
+		async postJson<T>(url: string, body: unknown): Promise<Result<T>> {
 			let response: Response;
 			try {
 				response = await fetch(url, {
@@ -72,7 +72,7 @@ export function newApiClient(csrfToken: string): ApiClient {
 			return { ok: true, status: 200, data: (await response.json()) as T };
 		},
 
-		async post(url: string, body: unknown): Promise<WriteResult> {
+		async post(url: string, body?: unknown): Promise<WriteResult> {
 			let response: Response;
 			try {
 				response = await fetch(url, {

@@ -171,7 +171,7 @@
 					<div class="zone-overlay" class:zone-selected={i === selectedZone}>
 						<PolygonEditor
 							points={z.area}
-							color={colorMap[i % colorMap.length]}
+							color={colorMap[i % colorMap.length] ?? "#ff0000"}
 							{disabled}
 							onchange={(pts) => mutateZone(i, { area: pts })}
 						/>

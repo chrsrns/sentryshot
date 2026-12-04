@@ -3,6 +3,9 @@
 	import { uiDataStore } from "../lib/state/stores.svelte";
 	import type { Monitor } from "../lib/wire-types";
 	import MonitorForm from "./MonitorForm.svelte";
+	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
+	import { checkNavigation } from "../lib/navigation-guard.svelte";
+	import { pushToast } from "../lib/toasts.svelte";
 
 	let {
 		selected = $bindable<string | undefined>(undefined),
@@ -13,6 +16,18 @@
 	} = $props();
 
 	let filter = $state("");
+	let pendingSwitch = $state<string | undefined>(undefined);
+
+	function trySwitch(id: string) {
+		const decision = checkNavigation();
+		if (decision === "allow") {
+			selected = id;
+		} else if (decision === "blocked-saving") {
+			pushToast("error", "save in flight — wait for it to finish");
+		} else {
+			pendingSwitch = id;
+		}
+	}
 
 	// Boot-time snapshot — labels render codec/sub as known at page load,
 	// never as live running state (there is no refresh endpoint).
@@ -50,7 +65,7 @@
 						class="master-row"
 						class:selected={selected === monitor.id}
 						class:monitor-disabled={!monitor.enable}
-						onclick={() => (selected = monitor.id)}
+						onclick={() => trySwitch(monitor.id)}
 					>
 						<span class="row-name">{monitor.name}</span>
 						<span class="row-badges">
@@ -69,6 +84,15 @@
 			{/each}
 		</ul>
 	</div>
+	{#if pendingSwitch !== undefined}
+		<ConfirmNavigation
+			ondiscard={() => {
+				selected = pendingSwitch;
+				pendingSwitch = undefined;
+			}}
+			onstay={() => (pendingSwitch = undefined)}
+		/>
+	{/if}
 	<div class="detail-pane">
 		{#if selected}
 			{#key selected}

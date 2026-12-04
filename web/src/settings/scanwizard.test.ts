@@ -118,8 +118,8 @@ describe("seedNewMonitor", () => {
 			string,
 			never
 		>;
-		expect((m.ptz as Record<string, unknown>).enable).toBe(false);
-		expect((m.audio as Record<string, unknown>).enable).toBe(false);
+		expect((m.ptz as unknown as Record<string, unknown>).enable).toBe(false);
+		expect((m.audio as unknown as Record<string, unknown>).enable).toBe(false);
 	});
 });
 

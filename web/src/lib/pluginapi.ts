@@ -37,6 +37,17 @@ export function registerMonitorSection(reg: MonitorSectionRegistration): void {
 	if (registrations.some((r) => r.plugin === reg.plugin)) {
 		throw new Error(`duplicate monitor section registration: ${reg.plugin}`);
 	}
+	// Overlapping ownership = silent-clobber hazard — registration is
+	// startup-only, so the check is cost-free.
+	for (const other of registrations) {
+		for (const path of reg.ownedPaths) {
+			if (other.ownedPaths.some((p) => p.join("\x1f") === path.join("\x1f"))) {
+				throw new Error(
+					`overlapping ownedPaths: ${reg.plugin} and ${other.plugin} both own ${path.join(".")}`,
+				);
+			}
+		}
+	}
 	registrations.push(reg);
 }
 

@@ -30,8 +30,28 @@
 		);
 	}
 
-	let loaded = $state<AccountMap>(snapshot(uiDataStore.data?.accounts ?? {}));
-	let working = $state<Record<string, WorkingAccount>>(toWorking(snapshot(uiDataStore.data?.accounts ?? {})));
+	let loaded = $state<AccountMap>({});
+	let working = $state<Record<string, WorkingAccount>>({});
+	let loadError = $state<string | undefined>(undefined);
+	let initialLoaded = $state(false);
+
+	// Initial load only — re-fetching later would clobber unsaved edits,
+	// and the conditional PUTs already guard concurrency server-side.
+	async function load() {
+		const res = await client.get<AccountMap>("api/accounts");
+		if (res.ok) {
+			loaded = res.data;
+			working = toWorking(snapshot(res.data));
+			loadError = undefined;
+		} else {
+			loadError = `failed to load accounts (${res.error.status})`;
+		}
+		initialLoaded = true;
+	}
+
+	$effect(() => {
+		void load();
+	});
 	let selected = $state<string | undefined>(undefined);
 	let saving = $state(false);
 	let confirmingDelete = $state<string | undefined>(undefined);
@@ -77,6 +97,16 @@
 
 	async function save() {
 		if (saving || dirtyCount === 0) return;
+		const missingPassword = Object.values(working).filter(
+			(w) => accountDirty(w) && w.isNew && w.password === "",
+		);
+		if (missingPassword.length > 0) {
+			pushToast(
+				"error",
+				`password required for new account(s): ${missingPassword.map((w) => w.username).join(", ")}`,
+			);
+			return;
+		}
 		saving = true;
 		try {
 			for (const w of Object.values(working).filter(accountDirty)) {
@@ -110,7 +140,7 @@
 
 	function createAccount() {
 		if (!newUsername) return;
-		const id = randomId(5);
+		const id = randomId(16);
 		working[id] = { id, username: newUsername, isAdmin: false, password: "", isNew: true };
 		selected = id;
 		newUsername = "";
@@ -131,11 +161,14 @@
 	}
 </script>
 
+{#if loadError}
+	<div class="accounts-error">{loadError}</div>
+{/if}
 <div class="master-detail">
 	<div class="master-pane">
 		<div class="master-toolbar">
-			<input type="text" placeholder="new username" bind:value={newUsername} />
-			<button type="button" class="account-add" onclick={createAccount}>+ Add</button>
+			<input type="text" placeholder="new username" bind:value={newUsername} disabled={!initialLoaded} />
+			<button type="button" class="account-add" onclick={createAccount} disabled={!initialLoaded}>+ Add</button>
 		</div>
 		<ul class="master-list">
 			{#each sortedRows as account (account.id)}
@@ -157,7 +190,7 @@
 	</div>
 	<div class="detail-pane">
 		{#if selected && working[selected]}
-			{@const account = working[selected]}
+			{@const account = working[selected]!}
 			<label>
 				username
 				<input type="text" bind:value={account.username} disabled={saving} />

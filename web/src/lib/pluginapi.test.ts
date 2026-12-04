@@ -15,7 +15,7 @@ function reg(plugin: string, validate?: (f: Monitor) => string | undefined) {
 		title: plugin,
 		ownedPaths: [[plugin]],
 		component: (() => {}) as never,
-		validate,
+		...(validate !== undefined ? { validate } : {}),
 	};
 }
 

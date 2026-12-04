@@ -29,7 +29,7 @@
 		onpatch,
 	}: {
 		mode: "create" | "rescan";
-		monitorId?: string;
+		monitorId?: string | undefined;
 		onclose: () => void;
 		oncreated: (id: string) => void;
 		onpatch?: (patch: Record<string, unknown>) => void;
@@ -64,7 +64,39 @@
 	let warnings = $state<string[]>([]);
 	let creating = $state(false);
 
+	let confirmClose = $state(false);
+
+	const reviewEdited = $derived(
+		step === "review" && (reviewName !== "" || reviewMain !== "" || reviewSub !== ""),
+	);
+
+	function requestClose() {
+		if (creating || scanInProgressLive()) {
+			pushToast("error", "operation in flight — wait for it to finish");
+			return;
+		}
+		if (reviewEdited) {
+			confirmClose = true;
+			return;
+		}
+		onclose();
+	}
+
+	function scanInProgressLive(): boolean {
+		return scanning && !scanAborted;
+	}
+
+
+	let scanAborted = false;
+
+	function cancelScan() {
+		scanAborted = true;
+		scanning = false;
+		scanStatus = "scan cancelled";
+	}
+
 	async function scan() {
+		scanAborted = false;
 		scanning = true;
 		scanStatus = "scanning…";
 		cameras = [];
@@ -76,6 +108,7 @@
 			})
 			.catch(() => undefined);
 		scanning = false;
+		if (scanAborted) return;
 		if (res === undefined) {
 			scanStatus = "network error";
 			return;
@@ -172,6 +205,19 @@
 		onclose();
 	}
 
+	// monitor deleted concurrently mid-wizard → close with notice —
+	// patch must not be written into the void. Latch: fire once even if
+	// the parent's unmount is delayed.
+	let deleteCloseFired = false;
+	$effect(() => {
+		if (mode !== "rescan" || monitorId === undefined || deleteCloseFired) return;
+		if (monitorsStore.monitors[monitorId] === undefined) {
+			deleteCloseFired = true;
+			pushToast("error", `monitor "${monitorId}" was deleted — closing wizard`);
+			onclose();
+		}
+	});
+
 	// scan-in-flight navigation guard.
 	$effect(() => {
 		if (!scanning) return;
@@ -188,7 +234,16 @@
 	}
 </script>
 
-<Modal title={mode === "create" ? "Add monitor" : `Rescan ${monitorId}`} {onclose}>
+{#if confirmClose}
+	<div class="wizard-close-confirm" role="alertdialog">
+		<p>Discard review edits?</p>
+		<button type="button" class="wizard-confirm-discard" onclick={() => { confirmClose = false; onclose(); }}>
+			Discard and close
+		</button>
+		<button type="button" class="wizard-confirm-stay" onclick={() => (confirmClose = false)}>Stay</button>
+	</div>
+{/if}
+<Modal title={mode === "create" ? "Add monitor" : `Rescan ${monitorId}`} onclose={requestClose}>
 	{#if step === "discover"}
 		<div class="wizard-step">
 			<label>
@@ -207,6 +262,9 @@
 				<button type="button" disabled={scanning} onclick={scan}>
 					{scanning ? "scanning…" : "scan"}
 				</button>
+				{#if scanning}
+					<button type="button" class="scan-cancel" onclick={cancelScan}>cancel scan</button>
+				{/if}
 				{#if mode === "create"}
 					<button type="button" class="manual-entry" onclick={manualEntry}>
 						manual entry — skip scan
@@ -219,6 +277,7 @@
 		</div>
 	{:else if step === "streams"}
 		<div class="wizard-step">
+			<button type="button" class="wizard-back" onclick={() => (step = "discover")}>← back</button>
 			{#if truncated}
 				<div class="scan-warning">scan timed out — partial results</div>
 			{/if}
@@ -255,6 +314,9 @@
 		</div>
 	{:else}
 		<div class="wizard-step">
+			{#if mode === "create" && pickedCam !== undefined}
+				<button type="button" class="wizard-back" onclick={() => (step = "streams")}>← back</button>
+			{/if}
 			{#each warnings as warning (warning)}
 				<div class="scan-warning">{warning}</div>
 			{/each}

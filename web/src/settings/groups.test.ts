@@ -40,11 +40,11 @@ describe("rebuildGroupMap", () => {
 		const loaded = groups([["g1", "one"]]);
 		const working = groups([["g1", "renamed"]]);
 		const fresh = groups([["g1", "one"]]);
-		(fresh.g1 as Record<string, unknown>).extra = "concurrent";
+		(fresh.g1 as unknown as Record<string, unknown>).extra = "concurrent";
 		const r = rebuildGroupMap(loaded, working, fresh) as { type: "ok"; map: MonitorGroupMap };
 		expect(r.map.g1?.name).toBe("renamed");
 		// wholesale = the concurrent edit to the SAME group is clobbered
-		expect((r.map.g1 as Record<string, unknown>).extra).toBeUndefined();
+		expect((r.map.g1 as unknown as Record<string, unknown>).extra).toBeUndefined();
 	});
 
 	it("edited group absent from fresh = concurrent deletion, abort", () => {

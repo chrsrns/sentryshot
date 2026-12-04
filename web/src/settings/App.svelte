@@ -7,6 +7,9 @@
 	import ScanWizard from "./ScanWizard.svelte";
 	import GroupsTab from "./GroupsTab.svelte";
 	import AccountsTab from "./AccountsTab.svelte";
+	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
+	import { checkNavigation } from "../lib/navigation-guard.svelte";
+	import { pushToast } from "../lib/toasts.svelte";
 	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
@@ -18,6 +21,20 @@
 
 	let wizardOpen = $state(false);
 	let rescanTarget = $state<string | undefined>(undefined);
+
+	let pendingTab = $state<Tab | undefined>(undefined);
+
+	function tryTabSwitch(t: Tab) {
+		if (t === tab) return;
+		const decision = checkNavigation();
+		if (decision === "allow") {
+			tab = t;
+		} else if (decision === "blocked-saving") {
+			pushToast("error", "save in flight — wait for it to finish");
+		} else {
+			pendingTab = t;
+		}
+	}
 
 	function addMonitor() {
 		selectedMonitor = undefined;
@@ -38,12 +55,12 @@
 	<div class="admin-required">settings require an admin account</div>
 {:else}
 	<nav class="settings-tabs" aria-label="settings categories">
-		{#each ["monitors", "groups", "accounts"] as t (t)}
+		{#each ["monitors", "groups", "accounts"] as const as t (t)}
 			<button
 				type="button"
 				class="settings-tab"
 				class:tab-active={tab === t}
-				onclick={() => (tab = t)}
+				onclick={() => tryTabSwitch(t)}
 			>
 				{t}
 			</button>
@@ -55,6 +72,15 @@
 		<GroupsTab />
 	{:else}
 		<AccountsTab />
+	{/if}
+	{#if pendingTab !== undefined}
+		<ConfirmNavigation
+			ondiscard={() => {
+				tab = pendingTab!;
+				pendingTab = undefined;
+			}}
+			onstay={() => (pendingTab = undefined)}
+		/>
 	{/if}
 	{#if wizardOpen}
 		<ScanWizard

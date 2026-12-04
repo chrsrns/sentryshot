@@ -12,7 +12,7 @@ const base = {
 	videoLength: 15,
 	sourcertsp: { protocol: "tcp", mainStream: "rtsp://x", subStream: "" },
 	ptz: { enable: false, onvifAddr: "", unsupported: ["move"] },
-	audio: { enable: false, unsupported: [] },
+	audio: { enable: false, unsupported: [] as string[] },
 	unknownPluginKey: { deep: [1, 2] },
 };
 

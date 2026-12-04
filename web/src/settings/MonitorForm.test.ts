@@ -95,7 +95,8 @@ describe("MonitorForm", () => {
 		seed(monitor());
 		mockFetchAllOk();
 		let resolveRestart: ((r: Response) => void) | undefined;
-		vi.mocked(fetch).mockImplementation((url: string) => {
+		vi.mocked(fetch).mockImplementation((input: unknown) => {
+			const url = String(input);
 			if (url.includes("restart"))
 				return new Promise<Response>((resolve) => {
 					resolveRestart = resolve;
@@ -140,5 +141,27 @@ describe("MonitorForm", () => {
 		await fireEvent.click(screen.getByRole("button", { name: "Delete" }));
 		await fireEvent.click(screen.getByRole("button", { name: "confirm" }));
 		await waitFor(() => expect(deleted).toBe(true));
+	});
+});
+
+describe("validation error summary", () => {
+	it("submit with invalid fields lists errors and scroll targets exist", async () => {
+		seed(monitor());
+		mockFetchAllOk();
+		render(MonitorForm, { props: { monitorId: "m1", ondeleted: () => {} } });
+		await fireEvent.input(document.querySelector('[data-anchor="name"] input')!, {
+			target: { value: "" },
+		});
+		await fireEvent.click(screen.getByRole("button", { name: /save/i }));
+		const summary = document.querySelector(".error-summary");
+		expect(summary).toBeTruthy();
+		expect(summary!.textContent).toContain("Name");
+		// anchor scroll — jsdom lacks scrollIntoView; stub it
+		const el = document.querySelector('[data-anchor="name"]') as HTMLElement;
+		const scrolls: string[] = [];
+		el.scrollIntoView = () => scrolls.push("scrolled");
+		const link = summary!.querySelector(".error-summary-link") as HTMLButtonElement;
+		await fireEvent.click(link);
+		expect(scrolls).toEqual(["scrolled"]);
 	});
 });

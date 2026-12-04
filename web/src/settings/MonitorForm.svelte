@@ -12,6 +12,7 @@
 	import PtzPanel from "./PtzPanel.svelte";
 	import ScanWizard from "./ScanWizard.svelte";
 	import { activeSections, validateSections } from "../lib/pluginapi";
+	import { navigationGuard } from "../lib/navigation-guard.svelte";
 	import "../plugins/thumb_scale/register";
 	import "../plugins/motion/register";
 	import "../plugins/object_detection/register";
@@ -30,7 +31,7 @@
 	// Loaded base — the server-persisted config at load time. Form state
 	// is a deep copy the inputs bind into; dirty is a pure comparison.
 	function loadBase(): Monitor {
-		return snapshot<Monitor>(monitorsStore.monitors[monitorId]);
+		return snapshot<Monitor>(monitorsStore.monitors[monitorId]!);
 	}
 
 	let base = $state<Monitor>(loadBase());
@@ -45,6 +46,21 @@
 
 	const dirtyPaths = $derived(computeDirtyPaths(base, form));
 	const dirtyCount = $derived(dirtyPaths.length);
+
+	// Publish navigation-guard state; cleared on unmount (keyed remount
+	// per monitor means the new instance republishes immediately).
+	$effect(() => {
+		navigationGuard.dirty = dirtyCount > 0;
+	});
+	$effect(() => {
+		navigationGuard.saving = saving;
+	});
+	$effect(() => {
+		return () => {
+			navigationGuard.dirty = false;
+			navigationGuard.saving = false;
+		};
+	});
 
 	// --- validation, as-you-type ---
 	const rules = {
@@ -63,6 +79,28 @@
 		// after a submit attempt.
 		if (!touched[field] && !submitAttempted) return undefined;
 		return rules[field](value);
+	}
+
+	const fieldMeta: { key: FieldName; label: string; value: () => string }[] = [
+		{ key: "name", label: "Name", value: () => form.name },
+		{ key: "videoLength", label: "Video length", value: () => String(form.videoLength) },
+		{ key: "mainStream", label: "Main stream", value: () => form.sourcertsp?.mainStream ?? "" },
+		{ key: "subStream", label: "Sub stream", value: () => form.sourcertsp?.subStream ?? "" },
+	];
+
+	// post-submit error summary — clicking scrolls to the field.
+	const errorSummary = $derived(
+		submitAttempted
+			? fieldMeta
+					.map((f) => ({ key: f.key, label: f.label, error: rules[f.key](f.value()) }))
+					.filter((r) => r.error !== undefined)
+			: [],
+	);
+
+	function scrollToField(key: string) {
+		document
+			.querySelector(`[data-anchor="${key}"]`)
+			?.scrollIntoView({ behavior: "smooth", block: "center" });
 	}
 
 	function validateAll(): boolean {
@@ -184,11 +222,25 @@
 
 {#if base}
 	<div class="monitor-form" class:form-locked={saving}>
+		{#if errorSummary.length > 0}
+			<div class="error-summary" role="alert">
+				<span>{errorSummary.length} validation error(s):</span>
+				<ul>
+					{#each errorSummary as row (row.key)}
+						<li>
+							<button type="button" class="error-summary-link" onclick={() => scrollToField(row.key)}>
+								{row.label}: {row.error}
+							</button>
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 		<CollapsibleSection title="General" open>
 			<FormField label="ID" error={undefined}>
 				<input type="text" value={monitorId} disabled />
 			</FormField>
-			<FormField label="Name" error={errorFor("name", form.name)}>
+			<FormField label="Name" anchor="name" error={errorFor("name", form.name)}>
 				<input
 					type="text"
 					bind:value={form.name}
@@ -208,7 +260,7 @@
 					<option value="udp">udp</option>
 				</select>
 			</FormField>
-			<FormField label="Main stream" error={errorFor("mainStream", form.sourcertsp?.mainStream ?? "")}>
+			<FormField label="Main stream" anchor="mainStream" error={errorFor("mainStream", form.sourcertsp?.mainStream ?? "")}>
 				<input
 					type="text"
 					bind:value={form.sourcertsp!.mainStream}
@@ -216,7 +268,7 @@
 					oninput={() => edit("mainStream")}
 				/>
 			</FormField>
-			<FormField label="Sub stream" error={errorFor("subStream", form.sourcertsp?.subStream ?? "")}>
+			<FormField label="Sub stream" anchor="subStream" error={errorFor("subStream", form.sourcertsp?.subStream ?? "")}>
 				<input
 					type="text"
 					bind:value={form.sourcertsp!.subStream}
@@ -230,7 +282,7 @@
 			<FormField label="Always record" error={undefined}>
 				<input type="checkbox" bind:checked={form.alwaysRecord} disabled={saving} />
 			</FormField>
-			<FormField label="Video length (min)" error={errorFor("videoLength", String(form.videoLength))}>
+			<FormField label="Video length (min)" anchor="videoLength" error={errorFor("videoLength", String(form.videoLength))}>
 				<input
 					type="number"
 					bind:value={form.videoLength}
@@ -244,7 +296,7 @@
 			<FormField label="Enable" error={undefined}>
 				<input type="checkbox" bind:checked={form.ptz.enable} disabled={saving} />
 			</FormField>
-			<FormField label="ONVIF address" error={errorFor("onvifAddr", form.ptz.onvifAddr)}>
+			<FormField label="ONVIF address" anchor="onvifAddr" error={errorFor("onvifAddr", form.ptz.onvifAddr)}>
 				<input
 					type="text"
 					bind:value={form.ptz.onvifAddr}

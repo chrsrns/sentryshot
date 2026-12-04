@@ -71,8 +71,16 @@
 		const res = await client
 			.postJson<{ token?: string }>(`api/monitor/audio-session?id=${monitorId}`, {})
 			.catch(() => undefined);
-		if (res === undefined || !res.ok || !res.data.token) {
-			error = res === undefined ? "network error" : `audio session failed (${res.error.status})`;
+		if (res === undefined) {
+			error = "network error";
+			return undefined;
+		}
+		if (!res.ok) {
+			error = `audio session failed (${res.error.status})`;
+			return undefined;
+		}
+		if (!res.data.token) {
+			error = "audio session failed (no token)";
 			return undefined;
 		}
 		const sock = new WebSocket(wsUrl(res.data.token));
