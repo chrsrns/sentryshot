@@ -6,6 +6,7 @@
 	import MonitorsTab from "./MonitorsTab.svelte";
 	import ScanWizard from "./ScanWizard.svelte";
 	import GroupsTab from "./GroupsTab.svelte";
+	import AccountsTab from "./AccountsTab.svelte";
 	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
@@ -53,7 +54,7 @@
 	{:else if tab === "groups"}
 		<GroupsTab />
 	{:else}
-		<div class="tab-placeholder">accounts</div>
+		<AccountsTab />
 	{/if}
 	{#if wizardOpen}
 		<ScanWizard
