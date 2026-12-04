@@ -37,3 +37,20 @@ describe("validation rules", () => {
 		expect(r("ab")).toBeUndefined();
 	});
 });
+
+describe("monitorNameChars", () => {
+	it("rejects spaces — server charset is alnum+underscore+dash only", async () => {
+		const { monitorNameChars } = await import("./validation");
+		expect(monitorNameChars()("has space")).toBeDefined();
+	});
+	it("accepts alnum, dash, underscore, unicode letters", async () => {
+		const { monitorNameChars } = await import("./validation");
+		expect(monitorNameChars()("VIGI-C340_W")).toBeUndefined();
+		expect(monitorNameChars()("kamera-ü")).toBeUndefined();
+	});
+	it("rejects other punctuation", async () => {
+		const { monitorNameChars } = await import("./validation");
+		expect(monitorNameChars()("cam.1")).toBeDefined();
+		expect(monitorNameChars()("cam!")).toBeDefined();
+	});
+});

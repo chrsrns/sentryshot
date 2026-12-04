@@ -47,3 +47,12 @@ export function combine(...rules: Rule[]): Rule {
 		
 	};
 }
+
+// Server MonitorName charset: unicode alphanumeric plus dash and
+// underscore — spaces and other punctuation are 422-rejected at
+// deserialization. Mirror it so the error surfaces inline, not as a
+// bare save failure.
+export function monitorNameChars(): Rule {
+	return (v) =>
+		/^[\p{L}\p{N}_-]+$/u.test(v) ? undefined : "letters, digits, dash, underscore only — no spaces";
+}

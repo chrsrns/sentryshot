@@ -7,6 +7,7 @@
 	import { newApiClient } from "../lib/api/client";
 	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
 	import { pushToast } from "../lib/toasts.svelte";
+	import { combine, maxLen, monitorNameChars, required, rtspUrl } from "../lib/validation";
 	import {
 		computePrefill,
 		maskUrlPassword,
@@ -168,6 +169,23 @@
 	);
 
 	async function confirmCreate() {
+		// server-side charset rules — a space in the name or a malformed
+		// main url is a bare 422 without these guards.
+		const nameErr = combine(required(), monitorNameChars(), maxLen(64))(reviewName);
+		if (nameErr !== undefined) {
+			pushToast("error", `name: ${nameErr}`);
+			return;
+		}
+		const mainErr = combine(required(), rtspUrl())(reviewMain);
+		if (mainErr !== undefined) {
+			pushToast("error", `main stream: ${mainErr}`);
+			return;
+		}
+		const subErr = rtspUrl()(reviewSub);
+		if (subErr !== undefined) {
+			pushToast("error", `sub stream: ${subErr}`);
+			return;
+		}
 		creating = true;
 		const prefill = {
 			name: reviewName,

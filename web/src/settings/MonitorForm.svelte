@@ -3,7 +3,7 @@
 	import { newApiClient } from "../lib/api/client";
 	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
 	import { pushToast } from "../lib/toasts.svelte";
-	import { combine, idCharset, maxLen, numberInRange, required, rtspUrl } from "../lib/validation";
+	import { combine, idCharset, maxLen, monitorNameChars, numberInRange, required, rtspUrl } from "../lib/validation";
 	import type { Monitor } from "../lib/wire-types";
 	import { snapshot } from "./snapshot";
 	import CollapsibleSection from "../lib/components/CollapsibleSection.svelte";
@@ -64,7 +64,7 @@
 
 	// --- validation, as-you-type ---
 	const rules = {
-		name: combine(required(), maxLen(64)),
+		name: combine(required(), monitorNameChars(), maxLen(64)),
 		videoLength: combine(required(), numberInRange(0, 1000000)),
 		mainStream: combine(required(), rtspUrl()),
 		subStream: rtspUrl(),
