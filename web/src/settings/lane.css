@@ -4,6 +4,32 @@
    palette vars from style.css. Injected as a <style> element at boot
    so the single-file bundle carries it. */
 
+/* --- catch-all base: no control ever falls back to browser-default white.
+   :where() keeps zero specificity so every class rule below wins. --- */
+
+.settings-app :where(button) {
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.settings-app :where(button):hover:not(:disabled) { background: var(--color3); }
+
+.settings-app :where(button):disabled { opacity: 0.45; cursor: not-allowed; }
+
+.settings-app :where(input[type="text"], input[type="password"], input[type="number"], select) {
+	padding: 0.35rem 0.5rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
 /* --- shell --- */
 
 .settings-tabs {
@@ -843,3 +869,16 @@
 }
 
 .scan-cancel:hover { background: var(--color2); }
+
+/* toast close button — was browser-default white */
+.toast button {
+	background: none;
+	border: none;
+	color: var(--color-text);
+	cursor: pointer;
+	font: inherit;
+	padding: 0 0 0 0.6rem;
+	opacity: 0.7;
+}
+
+.toast button:hover { opacity: 1; }
