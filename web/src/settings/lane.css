@@ -633,3 +633,85 @@
 	text-transform: none;
 	font-size: 1rem;
 }
+
+/* --- ptz presets + audio row --- */
+
+.ptz-presets {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.5rem;
+	align-items: center;
+	margin-top: 0.6rem;
+}
+
+.ptz-presets input[type="text"] {
+	padding: 0.35rem 0.5rem;
+	background: var(--color0);
+	border: 1px solid var(--color2);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+}
+
+.ptz-presets button,
+.audio-row button {
+	padding: 0.35rem 0.7rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.ptz-presets button:hover:not(:disabled),
+.audio-row button:hover:not(:disabled) {
+	background: var(--color3);
+}
+
+.ptz-presets button:disabled,
+.audio-row button:disabled {
+	opacity: 0.45;
+	cursor: not-allowed;
+}
+
+.ptz-preset-row {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+	width: 100%;
+	font-size: 0.9rem;
+}
+
+.ptz-preset-row span { flex: 1; }
+
+.audio-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0.6rem;
+}
+
+.audio-row button.talking {
+	background: var(--color-green);
+	color: var(--color-text);
+	border-color: var(--color-green);
+}
+
+.audio-row label {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.5rem;
+	font-size: 0.9rem;
+}
+
+.audio-row input[type="range"] {
+	accent-color: var(--color-orange);
+	width: 8rem;
+}
+
+.audio-gain-val {
+	font-family: var(--default-mono-font-family);
+	font-size: 0.85rem;
+	min-width: 3.5em;
+}
