@@ -71,6 +71,21 @@
 		step === "review" && (reviewName !== "" || reviewMain !== "" || reviewSub !== ""),
 	);
 
+	// seeded-at-review-entry snapshot — reviewDirty means the user
+	// actually deviated from the prefill, not just that fields hold text.
+	let reviewSeed = $state<[string, string, string, boolean, boolean, string] | undefined>(undefined);
+
+	const reviewDirty = $derived(
+		step === "review" &&
+			reviewSeed !== undefined &&
+			(reviewName !== reviewSeed[0] ||
+				reviewMain !== reviewSeed[1] ||
+				reviewSub !== reviewSeed[2] ||
+				reviewAudio !== reviewSeed[3] ||
+				reviewPtz !== reviewSeed[4] ||
+				reviewOnvif !== reviewSeed[5]),
+	);
+
 	function requestClose() {
 		if (creating || scanInProgressLive()) {
 			pushToast("error", "operation in flight — wait for it to finish");
@@ -138,6 +153,7 @@
 		reviewAudio = false;
 		reviewPtz = false;
 		reviewOnvif = "";
+		reviewSeed = ["", "", "", false, false, ""];
 		warnings = [];
 		step = "review";
 	}
@@ -157,6 +173,7 @@
 		reviewAudio = prefill.audio?.enable ?? false;
 		reviewPtz = prefill.ptz?.enable ?? false;
 		reviewOnvif = prefill.ptz?.onvifAddr ?? "";
+		reviewSeed = [reviewName, reviewMain, reviewSub, reviewAudio, reviewPtz, reviewOnvif];
 		warnings = streamWarnings([selMain, selSub]);
 		step = "review";
 	}
@@ -236,9 +253,10 @@
 		}
 	});
 
-	// scan-in-flight navigation guard.
+	// navigation guard: scan in flight, review-step edits, and the
+	// create flight all lose work silently on page exit.
 	$effect(() => {
-		if (!scanning) return;
+		if (!scanning && !creating && !reviewDirty) return;
 		const handler = (e: BeforeUnloadEvent) => e.preventDefault();
 		window.addEventListener("beforeunload", handler);
 		return () => window.removeEventListener("beforeunload", handler);

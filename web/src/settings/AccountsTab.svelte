@@ -10,6 +10,7 @@
 	import { snapshot } from "./snapshot";
 	import type { AccountMap } from "../lib/wire-types";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
+	import { navigationGuard } from "../lib/navigation-guard.svelte";
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
@@ -70,6 +71,28 @@
 	}
 
 	const dirtyCount = $derived(Object.values(working).filter(accountDirty).length);
+
+	// navigation guard: dirty edits survive neither tab switches nor
+	// page exits without an explicit user choice.
+	$effect(() => {
+		navigationGuard.dirty = dirtyCount > 0;
+	});
+	$effect(() => {
+		navigationGuard.saving = saving;
+	});
+	$effect(() => {
+		return () => {
+			navigationGuard.dirty = false;
+			navigationGuard.saving = false;
+		};
+	});
+	$effect(() => {
+		if (dirtyCount === 0) return;
+		const handler = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener("beforeunload", handler);
+		return () => window.removeEventListener("beforeunload", handler);
+	});
+
 
 	async function saveOne(w: WorkingAccount): Promise<boolean> {
 		const body: Record<string, unknown> = {
