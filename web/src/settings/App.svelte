@@ -54,6 +54,7 @@
 {#if !isAdmin}
 	<div class="admin-required">settings require an admin account</div>
 {:else}
+<div class="settings-app">
 	<nav class="settings-tabs" aria-label="settings categories">
 		{#each ["monitors", "groups", "accounts"] as const as t (t)}
 			<button
@@ -91,4 +92,5 @@
 		/>
 	{/if}
 	<Toasts />
+</div>
 {/if}
