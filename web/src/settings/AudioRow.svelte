@@ -59,10 +59,20 @@
 			type?: string;
 			unsupported?: string[];
 			talkFree?: boolean;
+			message?: string;
 		};
 		if (ctrl.type === "caps") {
 			marks = new Set(ctrl.unsupported ?? []);
 			if (ctrl.talkFree === true) talkBusy = false;
+		} else if (ctrl.type === "busy") {
+			// Another session holds the talk lock — the server drops our
+			// PCM as non-owner, so the talking state is a lie without
+			// this unwind.
+			talkBusy = true;
+			talking = false;
+			stopCapture();
+		} else if (ctrl.type === "error") {
+			error = ctrl.message ?? "audio error";
 		}
 	}
 
@@ -195,6 +205,7 @@
 	<button
 		type="button"
 		disabled={talkDisabled}
+		title={talkBusy ? "another session is talking" : undefined}
 		class:talking
 		onpointerdown={(e) => {
 			e.preventDefault();
