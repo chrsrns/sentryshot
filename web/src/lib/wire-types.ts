@@ -78,28 +78,3 @@ export interface UiData {
 	[key: string]: unknown;
 }
 
-// Scan types — POST /api/scan result shape.
-export interface ScanStream {
-	rtspUrl: string;
-	videoCodec: string;
-	width: number;
-	height: number;
-	fps?: number;
-	live: boolean;
-	profileName?: string;
-	role?: string;
-	[key: string]: unknown;
-}
-
-export interface DiscoveredCamera {
-	name: string;
-	hardware?: string;
-	xaddrs?: string;
-	streams: ScanStream[];
-	onvifAddr?: string;
-	username?: string;
-	password?: string;
-	hasPtz?: boolean;
-	hasAudio?: boolean;
-	[key: string]: unknown;
-}
