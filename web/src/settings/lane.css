@@ -978,6 +978,23 @@
 	grid-template-columns: minmax(180px, 230px) minmax(0, 1fr);
 }
 
+/* Dirty bar on compressed lanes: count takes its own full-width row so
+   the text never wraps into a sliver, and the two actions share the
+   second row at equal width. Single-row impossible below ~400px — the
+   label plus two 44px targets do not fit one line. */
+.lane-narrow .dirty-count,
+.lane-medium .dirty-count {
+	flex-basis: 100%;
+	white-space: nowrap;
+}
+
+.lane-narrow .dirty-save,
+.lane-narrow .dirty-discard,
+.lane-medium .dirty-save,
+.lane-medium .dirty-discard {
+	flex: 1;
+}
+
 /* Hit targets — 2.75rem (44px) minimum on narrow/medium lanes or any
    lane with a coarse pointer. Checkbox rows grow the label, not the
    visual box. Polygon vertex handles are exempt by omission: they are
