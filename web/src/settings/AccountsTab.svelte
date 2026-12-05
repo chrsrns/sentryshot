@@ -10,8 +10,12 @@
 	import { snapshot } from "./snapshot";
 	import type { AccountMap } from "../lib/wire-types";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
-	import { navigationGuard } from "../lib/navigation-guard.svelte";
+	import { navigationGuard, checkNavigation } from "../lib/navigation-guard.svelte";
 	import { usernameChars } from "../lib/validation";
+	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
+	import DetailHeader from "../lib/components/DetailHeader.svelte";
+	import { laneMode } from "../lib/lanewidth.svelte";
+	import { focusDetailBack, focusMasterRow } from "../lib/focus";
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
@@ -59,6 +63,34 @@
 	let confirmingDelete = $state<string | undefined>(undefined);
 	let newUsername = $state("");
 	let newId = $state("");
+	let pendingBack = $state(false);
+
+	const hasSelection = $derived(selected !== undefined && working[selected] !== undefined);
+
+	function backToList() {
+		const decision = checkNavigation();
+		if (decision === "blocked-saving") {
+			pushToast("error", "save in flight — wait for it to finish");
+		} else if (decision === "allow") {
+			const id = selected;
+			selected = undefined;
+			focusMasterRow(id);
+		} else {
+			pendingBack = true;
+		}
+	}
+
+	$effect(() => {
+		const narrow = laneMode.current === "narrow";
+		const hs = hasSelection;
+		if (!narrow) return;
+		const active = document.activeElement as HTMLElement | null;
+		if (!active) return;
+		const inMaster = active.closest(".master-pane") !== null;
+		const inDetail = active.closest(".detail-pane") !== null;
+		if (hs && (inMaster || active === document.body)) focusDetailBack();
+		else if (!hs && inDetail) focusMasterRow();
+	});
 
 	const sortedRows = $derived(
 		Object.values(working).sort((a, b) => (a.username > b.username ? 1 : -1)),
@@ -188,7 +220,7 @@
 {#if loadError}
 	<div class="accounts-error">{loadError}</div>
 {/if}
-<div class="master-detail">
+<div class="master-detail" class:has-selection={hasSelection}>
 	<div class="master-pane">
 		<div class="master-toolbar">
 			<input type="text" placeholder="new username" bind:value={newUsername} disabled={!initialLoaded} />
@@ -200,6 +232,7 @@
 					<button
 						type="button"
 						class="master-row"
+						data-entity={account.id}
 						class:selected={selected === account.id}
 						aria-current={selected === account.id ? "page" : undefined}
 						onclick={() => (selected = account.id)}
@@ -218,6 +251,7 @@
 			<div class="detail-empty">select an account</div>
 		{:else if working[selected]}
 			{@const account = working[selected]!}
+			<DetailHeader onback={backToList} />
 			<label>
 				username
 				<input type="text" bind:value={account.username} disabled={saving} aria-invalid={usernameChars()(account.username) !== undefined} />
@@ -251,5 +285,18 @@
 			</div>
 		{/if}
 	</div>
+{#if pendingBack}
+	<ConfirmNavigation
+		kind="back"
+		ondiscard={() => {
+			working = toWorking(snapshot(loaded));
+			const id = selected;
+			selected = undefined;
+			pendingBack = false;
+			focusMasterRow(id);
+		}}
+		onstay={() => (pendingBack = false)}
+	/>
+{/if}
 </div>
 <DirtyBar count={dirtyCount} disabled={saving} onsave={save} ondiscard={discard} />

@@ -46,6 +46,7 @@
 		if (t === tab) return;
 		const decision = checkNavigation();
 		if (decision === "allow") {
+			selectedMonitor = undefined;
 			tab = t;
 		} else if (decision === "blocked-saving") {
 			pushToast("error", "save in flight — wait for it to finish");
@@ -105,6 +106,7 @@
 	{#if pendingTab !== undefined}
 		<ConfirmNavigation
 			ondiscard={() => {
+				selectedMonitor = undefined;
 				tab = pendingTab!;
 				pendingTab = undefined;
 			}}

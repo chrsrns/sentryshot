@@ -6,6 +6,9 @@
 	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
 	import { checkNavigation } from "../lib/navigation-guard.svelte";
 	import { pushToast } from "../lib/toasts.svelte";
+	import { laneMode } from "../lib/lanewidth.svelte";
+	import { focusDetailBack, focusMasterRow } from "../lib/focus";
+	import DetailHeader from "../lib/components/DetailHeader.svelte";
 
 	let {
 		selected = $bindable<string | undefined>(undefined),
@@ -17,6 +20,43 @@
 
 	let filter = $state("");
 	let pendingSwitch = $state<string | undefined>(undefined);
+	let pendingBack = $state(false);
+
+	// Valid selection = id present in the store — an externally deleted
+	// monitor is unsavable, so narrow visibility follows validity with no
+	// dirty-guard interference.
+	const hasSelection = $derived(
+		selected !== undefined && monitorsStore.monitors[selected] !== undefined,
+	);
+
+	function backToList() {
+		const decision = checkNavigation();
+		if (decision === "blocked-saving") {
+			pushToast("error", "save in flight — wait for it to finish");
+		} else if (decision === "allow") {
+			const id = selected;
+			selected = undefined;
+			focusMasterRow(id);
+		} else {
+			pendingBack = true;
+		}
+	}
+
+	// Focus contract — declarative so user clicks, programmatic selection
+	// (wizard create), deletion/invalid fallback and lane-mode flips all
+	// funnel through one correction path. Focus changes themselves are not
+	// reactive inputs here, so no loop.
+	$effect(() => {
+		const narrow = laneMode.current === "narrow";
+		const hs = hasSelection;
+		if (!narrow) return;
+		const active = document.activeElement as HTMLElement | null;
+		if (!active) return;
+		const inMaster = active.closest(".master-pane") !== null;
+		const inDetail = active.closest(".detail-pane") !== null;
+		if (hs && (inMaster || active === document.body)) focusDetailBack();
+		else if (!hs && inDetail) focusMasterRow();
+	});
 
 	function trySwitch(id: string) {
 		const decision = checkNavigation();
@@ -45,7 +85,7 @@
 	);
 </script>
 
-<div class="master-detail">
+<div class="master-detail" class:has-selection={hasSelection}>
 	<div class="master-pane">
 		<div class="master-toolbar">
 			<input
@@ -63,6 +103,7 @@
 					<button
 						type="button"
 						class="master-row"
+						data-entity={monitor.id}
 						class:selected={selected === monitor.id}
 						aria-current={selected === monitor.id ? "page" : undefined}
 						class:monitor-disabled={!monitor.enable}
@@ -94,12 +135,25 @@
 			onstay={() => (pendingSwitch = undefined)}
 		/>
 	{/if}
+	{#if pendingBack}
+		<ConfirmNavigation
+			kind="back"
+			ondiscard={() => {
+				const id = selected;
+				selected = undefined;
+				pendingBack = false;
+				focusMasterRow(id);
+			}}
+			onstay={() => (pendingBack = false)}
+		/>
+	{/if}
 	<div class="detail-pane">
 		{#if !selected || monitorsStore.monitors[selected] === undefined}
 			<!-- selected id not yet in the store (create-reload race or a
 			     concurrent deletion) — never mount the form on undefined -->
 			<div class="detail-empty">select a monitor</div>
 		{:else}
+			<DetailHeader onback={backToList} />
 			{#key selected}
 				<MonitorForm
 					monitorId={selected}

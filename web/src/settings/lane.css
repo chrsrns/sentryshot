@@ -169,6 +169,54 @@
 	opacity: 0.8;
 }
 
+/* --- narrow lane list→detail navigation --- */
+
+.lane-narrow .master-detail {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.lane-narrow .master-detail:not(.has-selection) .detail-pane {
+	display: none;
+}
+
+.lane-narrow .master-detail.has-selection .master-pane {
+	display: none;
+}
+
+/* display:none above (not inert/visibility) — hidden pane leaves focus
+   order, hit-testing and the accessibility tree in one move, and the
+   mounted components keep all unsaved state for the return trip. */
+
+.detail-header {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	margin-bottom: 0.6rem;
+}
+
+.detail-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.lane-medium .detail-back,
+.lane-wide .detail-back {
+	display: none;
+}
+
+.detail-title {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
+
 /* --- form fields --- */
 
 .form-field {
