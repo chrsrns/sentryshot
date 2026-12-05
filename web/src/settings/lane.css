@@ -68,7 +68,7 @@
 
 .master-detail {
 	display: grid;
-	grid-template-columns: minmax(220px, 300px) 1fr;
+	grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
 	gap: 1rem;
 	padding: 1rem;
 	height: calc(100vh - 6rem);
@@ -76,6 +76,7 @@
 }
 
 .master-pane {
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	border: 1px solid var(--color2);
@@ -86,6 +87,7 @@
 
 .master-toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.4rem;
 	padding: 0.5rem;
 	border-bottom: 1px solid var(--color2);
@@ -130,7 +132,10 @@
 .master-row.selected { background: var(--color3); }
 .master-row.monitor-disabled .row-name { opacity: 0.5; }
 
-.row-name { font-weight: 600; }
+.row-name {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
 
 .row-badges {
 	display: flex;
@@ -154,6 +159,7 @@
 .badge-admin { color: var(--color-orange); border-color: var(--color-orange); }
 
 .detail-pane {
+	min-width: 0;
 	overflow-y: auto;
 	border: 1px solid var(--color2);
 	border-radius: var(--radius-md);
@@ -167,6 +173,54 @@
 	justify-content: center;
 	height: 100%;
 	opacity: 0.8;
+}
+
+/* --- narrow lane list→detail navigation --- */
+
+.lane-narrow .master-detail {
+	grid-template-columns: minmax(0, 1fr);
+}
+
+.lane-narrow .master-detail:not(.has-selection) .detail-pane {
+	display: none;
+}
+
+.lane-narrow .master-detail.has-selection .master-pane {
+	display: none;
+}
+
+/* display:none above (not inert/visibility) — hidden pane leaves focus
+   order, hit-testing and the accessibility tree in one move, and the
+   mounted components keep all unsaved state for the return trip. */
+
+.detail-header {
+	display: flex;
+	align-items: center;
+	gap: 0.6rem;
+	margin-bottom: 0.6rem;
+}
+
+.detail-back {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.3rem;
+	padding: 0.4rem 0.9rem;
+	background: var(--color2);
+	border: 1px solid var(--color3);
+	border-radius: var(--radius-md);
+	color: var(--color-text);
+	font: inherit;
+	cursor: pointer;
+}
+
+.lane-medium .detail-back,
+.lane-wide .detail-back {
+	display: none;
+}
+
+.detail-title {
+	font-weight: 600;
+	overflow-wrap: anywhere;
 }
 
 /* --- form fields --- */
@@ -276,6 +330,7 @@
 	position: sticky;
 	bottom: 0;
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.6rem;
 	padding: 0.6rem 0.8rem;
@@ -345,6 +400,7 @@
 
 .form-footer {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.6rem;
 	align-items: center;
 	margin-top: 1rem;
@@ -360,6 +416,9 @@
 	flex-direction: column;
 	gap: 0.5rem;
 	z-index: 1000;
+	max-width: calc(100vw - 2rem);
+	max-height: calc(100dvh - 2rem);
+	overflow-y: auto;
 }
 
 .toast {
@@ -394,8 +453,8 @@
 	background: var(--color1);
 	border: 1px solid var(--color3);
 	border-radius: var(--radius-lg);
-	width: min(44rem, 90vw);
-	max-height: 85vh;
+	width: min(44rem, calc(100vw - 2rem));
+	max-height: calc(100dvh - 2rem);
 	display: flex;
 	flex-direction: column;
 }
@@ -437,6 +496,8 @@
 	border-radius: var(--radius-lg);
 	padding: 1.2rem;
 	width: min(24rem, 90vw);
+	max-height: calc(100dvh - 2rem);
+	overflow-y: auto;
 }
 
 .confirm-nav-actions {
@@ -475,6 +536,7 @@
 
 .wizard-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.6rem;
 	margin: 0.8rem 0;
 }
@@ -561,6 +623,10 @@
 	justify-content: center;
 	gap: 0.8rem;
 	z-index: 700;
+	padding: 1rem;
+	box-sizing: border-box;
+	overflow-y: auto;
+	text-align: center;
 }
 
 /* --- monitor picker checkboxes --- */
@@ -613,6 +679,7 @@
 
 .zone-toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.5rem;
 	margin: 0.5rem 0;
 }
@@ -899,4 +966,101 @@
 .settings-tab {
 	border-radius: var(--radius-md) var(--radius-md) 0 0;
 	border-bottom: 2px solid transparent;
+}
+
+/* --- responsive lane modes --- */
+
+/* Medium lanes compress the master column but keep both panes; narrow
+   lanes collapse to the single-column list/detail flip (visibility rules
+   live with the master-detail block above). */
+
+.lane-medium .master-detail {
+	grid-template-columns: minmax(180px, 230px) minmax(0, 1fr);
+}
+
+/* Dirty bar on compressed lanes: count takes its own full-width row so
+   the text never wraps into a sliver, and the two actions share the
+   second row at equal width. Single-row impossible below ~400px — the
+   label plus two 44px targets do not fit one line. */
+.lane-narrow .dirty-count,
+.lane-medium .dirty-count {
+	flex-basis: 100%;
+	white-space: nowrap;
+}
+
+.lane-narrow .dirty-save,
+.lane-narrow .dirty-discard,
+.lane-medium .dirty-save,
+.lane-medium .dirty-discard {
+	flex: 1;
+}
+
+/* Hit targets — 2.75rem (44px) minimum on narrow/medium lanes or any
+   lane with a coarse pointer. Checkbox rows grow the label, not the
+   visual box. Polygon vertex handles are exempt by omission: they are
+   svg circles, never matched here. */
+
+.lane-narrow .settings-tab,
+.lane-narrow .detail-pane button,
+.lane-narrow .detail-pane input,
+.lane-narrow .detail-pane select,
+.lane-narrow .master-toolbar input,
+.lane-narrow .master-toolbar button,
+.lane-medium .settings-tab,
+.lane-medium .detail-pane button,
+.lane-medium .detail-pane input,
+.lane-medium .detail-pane select,
+.lane-medium .master-toolbar input,
+.lane-medium .master-toolbar button,
+.lane-touch .settings-tab,
+.lane-touch .detail-pane button,
+.lane-touch .detail-pane input,
+.lane-touch .detail-pane select,
+.lane-touch .master-toolbar input,
+.lane-touch .master-toolbar button {
+	min-height: 2.75rem;
+}
+
+.lane-narrow .modal-panel button,
+.lane-narrow .modal-panel input,
+.lane-narrow .modal-panel select,
+.lane-narrow .confirm-nav button,
+.lane-narrow .wizard-close-confirm button,
+.lane-narrow .toast button,
+.lane-medium .modal-panel button,
+.lane-medium .modal-panel input,
+.lane-medium .modal-panel select,
+.lane-medium .confirm-nav button,
+.lane-medium .wizard-close-confirm button,
+.lane-medium .toast button,
+.lane-touch .modal-panel button,
+.lane-touch .modal-panel input,
+.lane-touch .modal-panel select,
+.lane-touch .confirm-nav button,
+.lane-touch .wizard-close-confirm button,
+.lane-touch .toast button {
+	min-height: 2.75rem;
+	min-width: 2.75rem;
+}
+
+.lane-narrow .master-row,
+.lane-medium .master-row,
+.lane-touch .master-row {
+	min-height: 2.75rem;
+	justify-content: center;
+}
+
+.lane-narrow .detail-pane label,
+.lane-medium .detail-pane label,
+.lane-touch .detail-pane label {
+	min-height: 2.75rem;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+
+.lane-narrow .ptz-pad,
+.lane-medium .ptz-pad,
+.lane-touch .ptz-pad {
+	grid-template-columns: repeat(3, 2.75rem);
 }

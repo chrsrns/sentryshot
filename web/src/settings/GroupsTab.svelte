@@ -10,8 +10,19 @@
 	import type { MonitorGroup, MonitorGroupMap } from "../lib/wire-types";
 	import { snapshot } from "./snapshot";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
-	import { navigationGuard } from "../lib/navigation-guard.svelte";
+	import { navigationGuard, checkNavigation } from "../lib/navigation-guard.svelte";
 	import CollapsibleSection from "../lib/components/CollapsibleSection.svelte";
+	import {
+		enterDetail,
+		clearDetail,
+		invalidateDetail,
+		requestDecision,
+		registerTab,
+	} from "../lib/narrowhistory.svelte";
+	import { onMount } from "svelte";
+	import DetailHeader from "../lib/components/DetailHeader.svelte";
+	import { laneMode } from "../lib/lanewidth.svelte";
+	import { focusDetailBack, focusMasterRow } from "../lib/focus";
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
@@ -28,6 +39,60 @@
 	let confirmingDelete = $state<string | undefined>(undefined);
 	let newGroupId = $state("");
 	let newGroupName = $state("");
+
+	const hasSelection = $derived(selected !== undefined && working[selected] !== undefined);
+
+	onMount(() =>
+		registerTab("groups", {
+			select: (entity) => {
+				selected = entity;
+			},
+			clear: () => {
+				selected = undefined;
+			},
+			resetWorking: () => {
+				working = toWorking(snapshot(loaded));
+			},
+			selected: () => (hasSelection ? selected : undefined),
+		}),
+	);
+
+	$effect(() => {
+		if (laneMode.current === "narrow" && hasSelection && selected !== undefined) {
+			enterDetail({ tab: "groups", entity: selected });
+		}
+	});
+
+	$effect(() => {
+		if (selected !== undefined && working[selected] === undefined) {
+			invalidateDetail("invalid-selection");
+		}
+	});
+
+	function backToList() {
+		const decision = checkNavigation();
+		if (decision === "blocked-saving") {
+			pushToast("error", "save in flight — wait for it to finish");
+		} else if (decision === "allow") {
+			const id = selected;
+			clearDetail({ consumeEntry: true });
+			focusMasterRow(id);
+		} else if (selected !== undefined) {
+			requestDecision("groups", selected);
+		}
+	}
+
+	$effect(() => {
+		const narrow = laneMode.current === "narrow";
+		const hs = hasSelection;
+		if (!narrow) return;
+		const active = document.activeElement as HTMLElement | null;
+		if (!active) return;
+		const inMaster = active.closest(".master-pane") !== null;
+		const inDetail = active.closest(".detail-pane") !== null;
+		if (hs && (inMaster || active === document.body)) focusDetailBack();
+		else if (!hs && inDetail) focusMasterRow();
+	});
 
 	const sortedRows = $derived(
 		Object.values(working).sort((a, b) => a.name.localeCompare(b.name)),
@@ -123,6 +188,7 @@
 	}
 
 	function deleteGroup(id: string) {
+		invalidateDetail("delete");
 		delete working[id];
 		if (selected === id) selected = undefined;
 		confirmingDelete = undefined;
@@ -135,7 +201,7 @@
 	}
 </script>
 
-<div class="master-detail">
+<div class="master-detail" class:has-selection={hasSelection}>
 	<div class="master-pane">
 		<div class="master-toolbar">
 			<input type="text" placeholder="new group id" bind:value={newGroupId} />
@@ -148,6 +214,7 @@
 					<button
 						type="button"
 						class="master-row"
+						data-entity={group.id}
 						class:selected={selected === group.id}
 						aria-current={selected === group.id ? "page" : undefined}
 						onclick={() => (selected = group.id)}
@@ -164,6 +231,7 @@
 			<div class="detail-empty">select a group</div>
 		{:else if working[selected]}
 			{@const group = working[selected]!}
+			<DetailHeader onback={backToList} />
 			<CollapsibleSection title="Group" open>
 				<label>
 					name
