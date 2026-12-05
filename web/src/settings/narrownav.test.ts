@@ -260,3 +260,35 @@ describe("focus movement", () => {
 		expect(document.activeElement).toBe(row);
 	});
 });
+
+describe("history session invalidation on delete", () => {
+	it("self-delete while detail active replaces history entry with base marker", async () => {
+		// Groups delete path mutates the working map and clears selection
+		// in one flush — the exact ordering that must not strand the
+		// history entry on the dead entity.
+		setLane("narrow");
+		seed([], { g1: { id: "g1", name: "grp", monitors: [] } });
+		render(GroupsTab);
+		await screen.findByText("grp");
+		await fireEvent.click(screen.getByText("grp"));
+		await tick();
+		expect((history.state as { entity?: string }).entity).toBe("g1");
+		await fireEvent.click(screen.getByText("Delete"));
+		await tick();
+		await fireEvent.click(screen.getByText("confirm"));
+		await tick();
+		expect((history.state as { base?: boolean }).base).toBe(true);
+	});
+
+	it("external deletion with selection intact still invalidates", async () => {
+		setLane("narrow");
+		seed([monitor("a", "cam")]);
+		render(MonitorsTab, { props: { onadd: () => {} } });
+		await fireEvent.click(screen.getByText("cam"));
+		await tick();
+		expect((history.state as { entity?: string }).entity).toBe("a");
+		monitorsStore.monitors = {};
+		await tick();
+		expect((history.state as { base?: boolean }).base).toBe(true);
+	});
+});

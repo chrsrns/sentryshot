@@ -243,6 +243,7 @@
 			return;
 		}
 		pushToast("success", "account deleted");
+		invalidateDetail("delete");
 		delete working[id];
 		delete loaded[id];
 		if (selected === id) selected = undefined;

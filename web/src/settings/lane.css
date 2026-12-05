@@ -1004,6 +1004,28 @@
 	min-height: 2.75rem;
 }
 
+.lane-narrow .modal-panel button,
+.lane-narrow .modal-panel input,
+.lane-narrow .modal-panel select,
+.lane-narrow .confirm-nav button,
+.lane-narrow .wizard-close-confirm button,
+.lane-narrow .toast button,
+.lane-medium .modal-panel button,
+.lane-medium .modal-panel input,
+.lane-medium .modal-panel select,
+.lane-medium .confirm-nav button,
+.lane-medium .wizard-close-confirm button,
+.lane-medium .toast button,
+.lane-touch .modal-panel button,
+.lane-touch .modal-panel input,
+.lane-touch .modal-panel select,
+.lane-touch .confirm-nav button,
+.lane-touch .wizard-close-confirm button,
+.lane-touch .toast button {
+	min-height: 2.75rem;
+	min-width: 2.75rem;
+}
+
 .lane-narrow .master-row,
 .lane-medium .master-row,
 .lane-touch .master-row {

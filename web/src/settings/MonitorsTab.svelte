@@ -181,7 +181,10 @@
 			{#key selected}
 				<MonitorForm
 					monitorId={selected}
-					ondeleted={() => (selected = undefined)}
+					ondeleted={() => {
+						invalidateDetail("delete");
+						selected = undefined;
+					}}
 				/>
 			{/key}
 		{/if}

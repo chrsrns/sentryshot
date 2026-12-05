@@ -188,6 +188,7 @@
 	}
 
 	function deleteGroup(id: string) {
+		invalidateDetail("delete");
 		delete working[id];
 		if (selected === id) selected = undefined;
 		confirmingDelete = undefined;

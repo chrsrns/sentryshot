@@ -10,6 +10,7 @@
 // unknown tokens are always treated as stale.
 
 import { untrack } from "svelte";
+import { focusMasterRow } from "./focus";
 
 export type DetailTab = "monitors" | "groups" | "accounts";
 export type MachineState =
@@ -223,6 +224,9 @@ function onPopstate(event: PopStateEvent): void {
 	const decision = router.guard();
 	if (decision === "allow") {
 		suspendActive();
+		// System Back follows the back focus rule — originating row when
+		// still rendered, else the master list fallback chain.
+		focusMasterRow();
 	} else if (decision === "blocked-saving") {
 		compensate(active.session, active.tab, active.entity);
 		router.onBlocked();
@@ -245,6 +249,7 @@ export function resolveDecision(decision: "stay" | "discard"): void {
 	// Discard: reset working state first so no stale edits linger, then
 	// consume the detail entry — the echo popstate finishes suspension.
 	if (pending) router?.resetWorking(pending.tab);
+	focusMasterRow();
 	if (activeSession.current === undefined) {
 		machineState.current = "idle";
 	} else {
