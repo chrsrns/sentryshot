@@ -68,7 +68,7 @@
 
 .master-detail {
 	display: grid;
-	grid-template-columns: minmax(220px, 300px) 1fr;
+	grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
 	gap: 1rem;
 	padding: 1rem;
 	height: calc(100vh - 6rem);
@@ -76,6 +76,7 @@
 }
 
 .master-pane {
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	border: 1px solid var(--color2);
@@ -86,6 +87,7 @@
 
 .master-toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.4rem;
 	padding: 0.5rem;
 	border-bottom: 1px solid var(--color2);
@@ -130,7 +132,10 @@
 .master-row.selected { background: var(--color3); }
 .master-row.monitor-disabled .row-name { opacity: 0.5; }
 
-.row-name { font-weight: 600; }
+.row-name {
+	font-weight: 600;
+	overflow-wrap: anywhere;
+}
 
 .row-badges {
 	display: flex;
@@ -154,6 +159,7 @@
 .badge-admin { color: var(--color-orange); border-color: var(--color-orange); }
 
 .detail-pane {
+	min-width: 0;
 	overflow-y: auto;
 	border: 1px solid var(--color2);
 	border-radius: var(--radius-md);
@@ -324,6 +330,7 @@
 	position: sticky;
 	bottom: 0;
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 0.6rem;
 	padding: 0.6rem 0.8rem;
@@ -393,6 +400,7 @@
 
 .form-footer {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.6rem;
 	align-items: center;
 	margin-top: 1rem;
@@ -408,6 +416,9 @@
 	flex-direction: column;
 	gap: 0.5rem;
 	z-index: 1000;
+	max-width: calc(100vw - 2rem);
+	max-height: calc(100dvh - 2rem);
+	overflow-y: auto;
 }
 
 .toast {
@@ -485,6 +496,8 @@
 	border-radius: var(--radius-lg);
 	padding: 1.2rem;
 	width: min(24rem, 90vw);
+	max-height: calc(100dvh - 2rem);
+	overflow-y: auto;
 }
 
 .confirm-nav-actions {
@@ -523,6 +536,7 @@
 
 .wizard-actions {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.6rem;
 	margin: 0.8rem 0;
 }
@@ -661,6 +675,7 @@
 
 .zone-toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 0.5rem;
 	margin: 0.5rem 0;
 }
@@ -947,4 +962,59 @@
 .settings-tab {
 	border-radius: var(--radius-md) var(--radius-md) 0 0;
 	border-bottom: 2px solid transparent;
+}
+
+/* --- responsive lane modes --- */
+
+/* Medium lanes compress the master column but keep both panes; narrow
+   lanes collapse to the single-column list/detail flip (visibility rules
+   live with the master-detail block above). */
+
+.lane-medium .master-detail {
+	grid-template-columns: minmax(180px, 230px) minmax(0, 1fr);
+}
+
+/* Hit targets — 2.75rem (44px) minimum on narrow/medium lanes or any
+   lane with a coarse pointer. Checkbox rows grow the label, not the
+   visual box. Polygon vertex handles are exempt by omission: they are
+   svg circles, never matched here. */
+
+.lane-narrow .detail-pane button,
+.lane-narrow .detail-pane input,
+.lane-narrow .detail-pane select,
+.lane-narrow .master-toolbar input,
+.lane-narrow .master-toolbar button,
+.lane-medium .detail-pane button,
+.lane-medium .detail-pane input,
+.lane-medium .detail-pane select,
+.lane-medium .master-toolbar input,
+.lane-medium .master-toolbar button,
+.lane-touch .detail-pane button,
+.lane-touch .detail-pane input,
+.lane-touch .detail-pane select,
+.lane-touch .master-toolbar input,
+.lane-touch .master-toolbar button {
+	min-height: 2.75rem;
+}
+
+.lane-narrow .master-row,
+.lane-medium .master-row,
+.lane-touch .master-row {
+	min-height: 2.75rem;
+	justify-content: center;
+}
+
+.lane-narrow .detail-pane label,
+.lane-medium .detail-pane label,
+.lane-touch .detail-pane label {
+	min-height: 2.75rem;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+
+.lane-narrow .ptz-pad,
+.lane-medium .ptz-pad,
+.lane-touch .ptz-pad {
+	grid-template-columns: repeat(3, 2.75rem);
 }
