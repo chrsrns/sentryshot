@@ -12,7 +12,14 @@
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
 	import { navigationGuard, checkNavigation } from "../lib/navigation-guard.svelte";
 	import { usernameChars } from "../lib/validation";
-	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
+	import {
+		enterDetail,
+		clearDetail,
+		invalidateDetail,
+		requestDecision,
+		registerTab,
+	} from "../lib/narrowhistory.svelte";
+	import { onMount } from "svelte";
 	import DetailHeader from "../lib/components/DetailHeader.svelte";
 	import { laneMode } from "../lib/lanewidth.svelte";
 	import { focusDetailBack, focusMasterRow } from "../lib/focus";
@@ -63,9 +70,35 @@
 	let confirmingDelete = $state<string | undefined>(undefined);
 	let newUsername = $state("");
 	let newId = $state("");
-	let pendingBack = $state(false);
 
 	const hasSelection = $derived(selected !== undefined && working[selected] !== undefined);
+
+	onMount(() =>
+		registerTab("accounts", {
+			select: (entity) => {
+				selected = entity;
+			},
+			clear: () => {
+				selected = undefined;
+			},
+			resetWorking: () => {
+				working = toWorking(snapshot(loaded));
+			},
+			selected: () => (hasSelection ? selected : undefined),
+		}),
+	);
+
+	$effect(() => {
+		if (laneMode.current === "narrow" && hasSelection && selected !== undefined) {
+			enterDetail({ tab: "accounts", entity: selected });
+		}
+	});
+
+	$effect(() => {
+		if (selected !== undefined && working[selected] === undefined) {
+			invalidateDetail("invalid-selection");
+		}
+	});
 
 	function backToList() {
 		const decision = checkNavigation();
@@ -73,10 +106,10 @@
 			pushToast("error", "save in flight — wait for it to finish");
 		} else if (decision === "allow") {
 			const id = selected;
-			selected = undefined;
+			clearDetail({ consumeEntry: true });
 			focusMasterRow(id);
-		} else {
-			pendingBack = true;
+		} else if (selected !== undefined) {
+			requestDecision("accounts", selected);
 		}
 	}
 
@@ -285,18 +318,5 @@
 			</div>
 		{/if}
 	</div>
-{#if pendingBack}
-	<ConfirmNavigation
-		kind="back"
-		ondiscard={() => {
-			working = toWorking(snapshot(loaded));
-			const id = selected;
-			selected = undefined;
-			pendingBack = false;
-			focusMasterRow(id);
-		}}
-		onstay={() => (pendingBack = false)}
-	/>
-{/if}
 </div>
 <DirtyBar count={dirtyCount} disabled={saving} onsave={save} ondiscard={discard} />

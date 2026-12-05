@@ -8,12 +8,21 @@ import { describe, expect, it, beforeEach, vi } from "vitest";
 import { render, screen, fireEvent } from "@testing-library/svelte";
 import { tick } from "svelte";
 import MonitorsTab from "./MonitorsTab.svelte";
+import BackDecisionHost from "../lib/components/BackDecisionHost.svelte";
 import GroupsTab from "./GroupsTab.svelte";
 import AccountsTab from "./AccountsTab.svelte";
 import { monitorsStore, uiDataStore } from "../lib/state/stores.svelte";
 import { navigationGuard } from "../lib/navigation-guard.svelte";
 import { laneMode } from "../lib/lanewidth.svelte";
 import { toastStore } from "../lib/toasts.svelte";
+import {
+	installPopstateRouter,
+	resetForTests,
+	onLaneMode,
+	tabCallbacks,
+	anySelection,
+} from "../lib/narrowhistory.svelte";
+import { checkNavigation } from "../lib/navigation-guard.svelte";
 import type { Monitor, UiData } from "../lib/wire-types";
 
 function monitor(id: string, name: string, enable = true): Monitor {
@@ -39,13 +48,42 @@ function seed(monitors: Monitor[], groups: UiData["monitorGroups"] = {}) {
 	};
 }
 
+function flushEcho(): Promise<void> {
+	return new Promise((resolve) => {
+		setTimeout(resolve, 20);
+	});
+}
+
+// Lane mode lives in two modules that production wires through the
+// ResizeObserver callback — tests set both, exactly as that wiring does.
+function setLane(mode: "narrow" | "medium" | "wide") {
+	laneMode.current = mode;
+	onLaneMode(mode);
+}
+
+// Mirror the App-level wiring: tabs register their own selection
+// callbacks on mount, the router here supplies guard + mutation plumbing
+// exactly as the settings shell does in production.
+let stopRouter: (() => void) | undefined;
+
 beforeEach(() => {
+	stopRouter?.();
+	resetForTests();
+	history.replaceState(null, "");
+	stopRouter = installPopstateRouter({
+		guard: () => checkNavigation(),
+		selectEntity: (t, entity) => tabCallbacks(t)?.select(entity),
+		clearSelection: (t) => tabCallbacks(t)?.clear(),
+		resetWorking: (t) => tabCallbacks(t)?.resetWorking(),
+		currentSelection: () => anySelection(),
+		onBlocked: () => {},
+	});
 	monitorsStore.monitors = {};
 	uiDataStore.data = undefined;
 	navigationGuard.dirty = false;
 	navigationGuard.saving = false;
 	toastStore.toasts = [];
-	laneMode.current = "wide";
+	setLane("wide");
 	vi.restoreAllMocks();
 });
 
@@ -61,7 +99,7 @@ function masterDetail(): HTMLElement | null {
 
 describe("narrow visibility truth table", () => {
 	it("narrow + no selection: master visible, detail hidden", () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		expect(masterDetail?.()?.classList.contains("has-selection")).toBe(false);
@@ -70,7 +108,7 @@ describe("narrow visibility truth table", () => {
 	});
 
 	it("narrow + valid selection: has-selection set", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("cam"));
@@ -78,7 +116,7 @@ describe("narrow visibility truth table", () => {
 	});
 
 	it("selection invalidation drops has-selection", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("cam"));
@@ -89,7 +127,7 @@ describe("narrow visibility truth table", () => {
 	});
 
 	it("groups tab tracks valid selection in working map", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([], { g1: { id: "g1", name: "grp", monitors: [] } });
 		render(GroupsTab);
 		expect(masterDetail()?.classList.contains("has-selection")).toBe(false);
@@ -100,7 +138,7 @@ describe("narrow visibility truth table", () => {
 
 describe("detail-back semantics", () => {
 	it("renders back button only when detail open, with accessible name", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		expect(document.querySelector(".detail-back")).toBeNull();
@@ -111,16 +149,17 @@ describe("detail-back semantics", () => {
 	});
 
 	it("clean back clears selection", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("cam"));
 		await fireEvent.click(document.querySelector(".detail-back")!);
+		await flushEcho();
 		expect(masterDetail()?.classList.contains("has-selection")).toBe(false);
 	});
 
 	it("saving back is blocked with toast, selection kept", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("cam"));
@@ -131,9 +170,10 @@ describe("detail-back semantics", () => {
 	});
 
 	it("dirty back shows confirm with return-to-list copy", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
+		render(BackDecisionHost);
 		await fireEvent.click(screen.getByText("cam"));
 		navigationGuard.dirty = true;
 		await fireEvent.click(document.querySelector(".detail-back")!);
@@ -143,9 +183,10 @@ describe("detail-back semantics", () => {
 	});
 
 	it("dirty back stay keeps selection; discard clears", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
+		render(BackDecisionHost);
 		await fireEvent.click(screen.getByText("cam"));
 		navigationGuard.dirty = true;
 		await fireEvent.click(document.querySelector(".detail-back")!);
@@ -153,33 +194,34 @@ describe("detail-back semantics", () => {
 		expect(masterDetail()?.classList.contains("has-selection")).toBe(true);
 		await fireEvent.click(document.querySelector(".detail-back")!);
 		await fireEvent.click(document.querySelector(".confirm-discard")!);
+		await flushEcho();
 		expect(masterDetail()?.classList.contains("has-selection")).toBe(false);
 	});
 });
 
 describe("state preservation across lane-mode transitions", () => {
 	it("monitor filter input survives narrow→medium→narrow flip", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		const filter = screen.getByPlaceholderText("filter") as HTMLInputElement;
 		await fireEvent.input(filter, { target: { value: "ca" } });
-		laneMode.current = "medium";
+		setLane("medium");
 		await tick();
-		laneMode.current = "narrow";
+		setLane("narrow");
 		await tick();
 		expect((screen.getByPlaceholderText("filter") as HTMLInputElement).value).toBe("ca");
 	});
 
 	it("group create input survives mode flip", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([], { g1: { id: "g1", name: "grp", monitors: [] } });
 		render(GroupsTab);
 		const input = screen.getByPlaceholderText("new group id") as HTMLInputElement;
 		await fireEvent.input(input, { target: { value: "g2" } });
-		laneMode.current = "medium";
+		setLane("medium");
 		await tick();
-		laneMode.current = "narrow";
+		setLane("narrow");
 		await tick();
 		expect((screen.getByPlaceholderText("new group id") as HTMLInputElement).value).toBe("g2");
 	});
@@ -187,7 +229,7 @@ describe("state preservation across lane-mode transitions", () => {
 
 describe("focus movement", () => {
 	it("narrow row selection moves focus to detail-back", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("cam"));
@@ -197,7 +239,7 @@ describe("focus movement", () => {
 	});
 
 	it("wide row selection does not move focus", async () => {
-		laneMode.current = "wide";
+		setLane("wide");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("cam"));
@@ -206,7 +248,7 @@ describe("focus movement", () => {
 	});
 
 	it("clean back returns focus to originating row", async () => {
-		laneMode.current = "narrow";
+		setLane("narrow");
 		seed([monitor("a", "cam"), monitor("b", "zed")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
 		await fireEvent.click(screen.getByText("zed"));

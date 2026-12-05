@@ -17,6 +17,15 @@
 		laneMode,
 		coarsePointer,
 	} from "../lib/lanewidth.svelte";
+	import {
+		installPopstateRouter,
+		onLaneMode,
+		clearDetail,
+		activeSession,
+		tabCallbacks,
+		anySelection,
+	} from "../lib/narrowhistory.svelte";
+	import BackDecisionHost from "../lib/components/BackDecisionHost.svelte";
 	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
@@ -34,11 +43,23 @@
 	let rootEl: HTMLDivElement | undefined = $state(undefined);
 	onMount(() => {
 		if (!rootEl) return;
-		const stopWidth = observeLaneWidth(rootEl, () => {});
+		const stopWidth = observeLaneWidth(rootEl, (m) => onLaneMode(m));
 		const stopCoarse = watchCoarsePointer();
+		const stopRouter = installPopstateRouter({
+			guard: () => checkNavigation(),
+			selectEntity: (t, entity) => {
+				tab = t;
+				tabCallbacks(t)?.select(entity);
+			},
+			clearSelection: (t) => tabCallbacks(t)?.clear(),
+			resetWorking: (t) => tabCallbacks(t)?.resetWorking(),
+			currentSelection: () => anySelection(),
+			onBlocked: () => pushToast("error", "save in flight — wait for it to finish"),
+		});
 		return () => {
 			stopWidth();
 			stopCoarse();
+			stopRouter();
 		};
 	});
 
@@ -46,6 +67,7 @@
 		if (t === tab) return;
 		const decision = checkNavigation();
 		if (decision === "allow") {
+			if (activeSession.current !== undefined) clearDetail({ consumeEntry: true });
 			selectedMonitor = undefined;
 			tab = t;
 		} else if (decision === "blocked-saving") {
@@ -106,6 +128,7 @@
 	{#if pendingTab !== undefined}
 		<ConfirmNavigation
 			ondiscard={() => {
+				if (activeSession.current !== undefined) clearDetail({ consumeEntry: true });
 				selectedMonitor = undefined;
 				tab = pendingTab!;
 				pendingTab = undefined;
@@ -113,6 +136,7 @@
 			onstay={() => (pendingTab = undefined)}
 		/>
 	{/if}
+	<BackDecisionHost />
 	{#if wizardOpen}
 		<ScanWizard
 			mode={rescanTarget === undefined ? "create" : "rescan"}

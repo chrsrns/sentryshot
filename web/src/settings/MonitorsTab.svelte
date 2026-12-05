@@ -8,6 +8,14 @@
 	import { pushToast } from "../lib/toasts.svelte";
 	import { laneMode } from "../lib/lanewidth.svelte";
 	import { focusDetailBack, focusMasterRow } from "../lib/focus";
+	import {
+		enterDetail,
+		clearDetail,
+		invalidateDetail,
+		requestDecision,
+		registerTab,
+	} from "../lib/narrowhistory.svelte";
+	import { onMount } from "svelte";
 	import DetailHeader from "../lib/components/DetailHeader.svelte";
 
 	let {
@@ -20,7 +28,6 @@
 
 	let filter = $state("");
 	let pendingSwitch = $state<string | undefined>(undefined);
-	let pendingBack = $state(false);
 
 	// Valid selection = id present in the store — an externally deleted
 	// monitor is unsavable, so narrow visibility follows validity with no
@@ -29,16 +36,45 @@
 		selected !== undefined && monitorsStore.monitors[selected] !== undefined,
 	);
 
+	onMount(() =>
+		registerTab("monitors", {
+			select: (entity) => {
+				selected = entity;
+			},
+			clear: () => {
+				selected = undefined;
+			},
+			// Monitors form state dies with the detail on clear — the
+			// discard reset is structural, nothing to reimpose here.
+			resetWorking: () => {},
+			selected: () => (hasSelection ? selected : undefined),
+		}),
+	);
+
+	// History session lifecycle: valid narrow selection owns exactly one
+	// entry; invalidation (delete/external removal) terminates it.
+	$effect(() => {
+		if (laneMode.current === "narrow" && hasSelection && selected !== undefined) {
+			enterDetail({ tab: "monitors", entity: selected });
+		}
+	});
+
+	$effect(() => {
+		if (selected !== undefined && monitorsStore.monitors[selected] === undefined) {
+			invalidateDetail("invalid-selection");
+		}
+	});
+
 	function backToList() {
 		const decision = checkNavigation();
 		if (decision === "blocked-saving") {
 			pushToast("error", "save in flight — wait for it to finish");
 		} else if (decision === "allow") {
 			const id = selected;
-			selected = undefined;
+			clearDetail({ consumeEntry: true });
 			focusMasterRow(id);
-		} else {
-			pendingBack = true;
+		} else if (selected !== undefined) {
+			requestDecision("monitors", selected);
 		}
 	}
 
@@ -133,18 +169,6 @@
 				pendingSwitch = undefined;
 			}}
 			onstay={() => (pendingSwitch = undefined)}
-		/>
-	{/if}
-	{#if pendingBack}
-		<ConfirmNavigation
-			kind="back"
-			ondiscard={() => {
-				const id = selected;
-				selected = undefined;
-				pendingBack = false;
-				focusMasterRow(id);
-			}}
-			onstay={() => (pendingBack = false)}
 		/>
 	{/if}
 	<div class="detail-pane">
