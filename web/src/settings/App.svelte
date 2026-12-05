@@ -10,6 +10,13 @@
 	import ConfirmNavigation from "../lib/ConfirmNavigation.svelte";
 	import { checkNavigation } from "../lib/navigation-guard.svelte";
 	import { pushToast } from "../lib/toasts.svelte";
+	import { onMount } from "svelte";
+	import {
+		observeLaneWidth,
+		watchCoarsePointer,
+		laneMode,
+		coarsePointer,
+	} from "../lib/lanewidth.svelte";
 	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
@@ -23,6 +30,17 @@
 	let rescanTarget = $state<string | undefined>(undefined);
 
 	let pendingTab = $state<Tab | undefined>(undefined);
+
+	let rootEl: HTMLDivElement | undefined = $state(undefined);
+	onMount(() => {
+		if (!rootEl) return;
+		const stopWidth = observeLaneWidth(rootEl, () => {});
+		const stopCoarse = watchCoarsePointer();
+		return () => {
+			stopWidth();
+			stopCoarse();
+		};
+	});
 
 	function tryTabSwitch(t: Tab) {
 		if (t === tab) return;
@@ -57,7 +75,14 @@
 {#if !isAdmin}
 	<div class="admin-required">settings require an admin account</div>
 {:else}
-<div class="settings-app">
+<div
+	class="settings-app"
+	class:lane-narrow={laneMode.current === "narrow"}
+	class:lane-medium={laneMode.current === "medium"}
+	class:lane-wide={laneMode.current === "wide"}
+	class:lane-touch={coarsePointer.current}
+	bind:this={rootEl}
+>
 	<nav class="settings-tabs" aria-label="settings categories">
 		{#each ["monitors", "groups", "accounts"] as const as t (t)}
 			<button
