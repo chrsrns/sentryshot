@@ -453,8 +453,8 @@
 	background: var(--color1);
 	border: 1px solid var(--color3);
 	border-radius: var(--radius-lg);
-	width: min(44rem, 90vw);
-	max-height: 85vh;
+	width: min(44rem, calc(100vw - 2rem));
+	max-height: calc(100dvh - 2rem);
 	display: flex;
 	flex-direction: column;
 }
@@ -623,6 +623,10 @@
 	justify-content: center;
 	gap: 0.8rem;
 	z-index: 700;
+	padding: 1rem;
+	box-sizing: border-box;
+	overflow-y: auto;
+	text-align: center;
 }
 
 /* --- monitor picker checkboxes --- */
