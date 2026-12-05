@@ -42,7 +42,7 @@ export function randomString(length: number): string {
 }
 
 export function maskUrlPassword(url: string): string {
-	return url.replace(/^(rtsp:\/\/[^/:@]+:)[^@]*@/, "$1***@");
+	return url.replace(/^(rtsp:\/\/[^/:@]+:)[^@]*@/, "$1•••@");
 }
 
 // ASCII punct/whitespace strip; keeps unicode letters. 64-byte UTF-8
@@ -57,7 +57,7 @@ export function sanitizeMonitorName(name: string | undefined, ip: string): strin
 		out += c;
 		bytes += n;
 	}
-	return out === "" ? ip.replaceAll(/[.:]/g, "") : out;
+	return out === "" ? `Camera-${ip.replaceAll(/[.:]/g, "-")}` : out;
 }
 
 // Inject scan creds into a creds-free rtsp url. Urls already carrying

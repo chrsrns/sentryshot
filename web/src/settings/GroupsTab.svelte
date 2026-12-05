@@ -10,6 +10,7 @@
 	import type { MonitorGroup, MonitorGroupMap } from "../lib/wire-types";
 	import { snapshot } from "./snapshot";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
+	import { navigationGuard } from "../lib/navigation-guard.svelte";
 	import CollapsibleSection from "../lib/components/CollapsibleSection.svelte";
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
@@ -37,6 +38,28 @@
 
 	const dirty = $derived(JSON.stringify(working) !== JSON.stringify(loaded));
 	const dirtyCount = $derived(dirty ? 1 : 0);
+
+	// navigation guard: dirty edits survive neither tab switches nor
+	// page exits without an explicit user choice.
+	$effect(() => {
+		navigationGuard.dirty = dirtyCount > 0;
+	});
+	$effect(() => {
+		navigationGuard.saving = saving;
+	});
+	$effect(() => {
+		return () => {
+			navigationGuard.dirty = false;
+			navigationGuard.saving = false;
+		};
+	});
+	$effect(() => {
+		if (dirtyCount === 0) return;
+		const handler = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener("beforeunload", handler);
+		return () => window.removeEventListener("beforeunload", handler);
+	});
+
 
 	async function save() {
 		if (saving || !dirty) return;
@@ -76,7 +99,7 @@
 			}
 			const put = await client.put("api/monitor-groups", result.map);
 			if (!put.ok) {
-				pushToast("error", `save failed (${put.error.status})`);
+				pushToast("error", `save failed (${put.error.status})${put.error.body ? ` — ${put.error.body}` : ""}`);
 				return;
 			}
 			pushToast("success", "groups saved");
@@ -126,6 +149,7 @@
 						type="button"
 						class="master-row"
 						class:selected={selected === group.id}
+						aria-current={selected === group.id ? "page" : undefined}
 						onclick={() => (selected = group.id)}
 					>
 						<span class="row-name">{group.name}</span>

@@ -6,7 +6,8 @@
 	// `unsupported` command names) disable the matching controls.
 	import { newApiClient } from "../lib/api/client";
 	import { uiDataStore } from "../lib/state/stores.svelte";
-	import { onMount } from "svelte";
+	import { onMount, onDestroy } from "svelte";
+	import { newPtzController } from "../lib/ptz-controller";
 
 	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } = $props();
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
@@ -44,15 +45,10 @@
 	}
 
 	type Axis = { pan?: number; tilt?: number; zoom?: number };
-	const MOVE_TIMEOUT_MS = 500;
 
-	function move(vel: Axis) {
-		void send({ command: "move", ...vel, timeout: MOVE_TIMEOUT_MS });
-	}
-
-	function stop() {
-		void send({ command: "stop" });
-	}
+	// Hold-to-move semantics (tap-pulse/upgrade/heartbeat, blur-stop)
+	// live in the controller; the panel supplies the transport.
+	const ctl = newPtzController((cmd) => send(cmd));
 
 	async function probeCaps() {
 		const status = await send({ command: "capabilities" });
@@ -64,7 +60,10 @@
 			`api/monitor/ptz?id=${monitorId}`,
 			{ command: "capabilities" },
 		);
-		if (res.ok) marks = new Set(res.data.unsupported ?? []);
+		if (res.ok) {
+		marks = new Set(res.data.unsupported ?? []);
+		ctl.updateMarks(marks);
+	}
 	}
 
 	async function loadPresets() {
@@ -76,7 +75,14 @@
 	}
 
 	async function savePreset() {
-		if (!presetName) return;
+		if (!presetName) {
+			error = "preset name required";
+			return;
+		}
+		if (presetName.length > 64) {
+			error = "preset name must be 64 characters or less";
+			return;
+		}
 		const status = await send({ command: "setPreset", presetName });
 		if (status === 200) {
 			presetName = "";
@@ -94,19 +100,30 @@
 	}
 
 	onMount(() => {
+		ctl.attach();
 		void probeCaps();
 		void loadPresets();
+	});
+
+	onDestroy(() => {
+		ctl.detach();
 	});
 
 	const moveMarked = $derived(marks.has("move") || marks.has("stop"));
 	const padDisabled = $derived(disabled || moveMarked);
 
-	// hold-to-move: press starts continuous move, release sends stop.
+	// hold-to-move: press starts tap-pulse upgrading to continuous
+	// move; release ends with stop (skipped when marked unsupported).
 	function press(vel: Axis) {
 		return (e: PointerEvent) => {
+			if (e.button !== 0) return; // aux presses don't actuate
 			e.preventDefault();
-			move(vel);
+			ctl.press(vel, e.pointerId);
 		};
+	}
+
+	function release(e: PointerEvent) {
+		ctl.release(e.pointerId);
 	}
 
 	// 3×3 grid — center cell is a spacer, not a button. Without it the
@@ -136,10 +153,9 @@
 					disabled={padDisabled}
 					aria-label={cell.label}
 					onpointerdown={press(cell.vel)}
-					onpointerup={stop}
-					onpointerleave={(e) => {
-						if (e.buttons !== 0) stop();
-					}}
+					onpointerup={release}
+					onpointerleave={release}
+					onpointercancel={release}
 				>
 					{cell.glyph}
 				</button>
@@ -152,14 +168,14 @@
 			class="ptz-btn"
 			disabled={padDisabled}
 			onpointerdown={press({ zoom: 1 })}
-			onpointerup={stop}>zoom in</button
+			onpointerup={release}>zoom in</button
 		>
 		<button
 			type="button"
 			class="ptz-btn"
 			disabled={padDisabled}
 			onpointerdown={press({ zoom: -1 })}
-			onpointerup={stop}>zoom out</button
+			onpointerup={release}>zoom out</button
 		>
 	</div>
 	<div class="ptz-presets">

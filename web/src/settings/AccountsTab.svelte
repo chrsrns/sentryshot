@@ -10,6 +10,8 @@
 	import { snapshot } from "./snapshot";
 	import type { AccountMap } from "../lib/wire-types";
 	import DirtyBar from "../lib/components/DirtyBar.svelte";
+	import { navigationGuard } from "../lib/navigation-guard.svelte";
+	import { usernameChars } from "../lib/validation";
 
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
@@ -71,6 +73,28 @@
 
 	const dirtyCount = $derived(Object.values(working).filter(accountDirty).length);
 
+	// navigation guard: dirty edits survive neither tab switches nor
+	// page exits without an explicit user choice.
+	$effect(() => {
+		navigationGuard.dirty = dirtyCount > 0;
+	});
+	$effect(() => {
+		navigationGuard.saving = saving;
+	});
+	$effect(() => {
+		return () => {
+			navigationGuard.dirty = false;
+			navigationGuard.saving = false;
+		};
+	});
+	$effect(() => {
+		if (dirtyCount === 0) return;
+		const handler = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener("beforeunload", handler);
+		return () => window.removeEventListener("beforeunload", handler);
+	});
+
+
 	async function saveOne(w: WorkingAccount): Promise<boolean> {
 		const body: Record<string, unknown> = {
 			id: w.id,
@@ -88,7 +112,7 @@
 					? w.isNew
 						? `account "${w.id}" already exists`
 						: `account "${w.username}" was deleted elsewhere — save aborted`
-					: `save failed (${res.error.status})`,
+					: `save failed (${res.error.status})${res.error.body ? ` — ${res.error.body}` : ""}`,
 			);
 			return false;
 		}
@@ -177,6 +201,7 @@
 						type="button"
 						class="master-row"
 						class:selected={selected === account.id}
+						aria-current={selected === account.id ? "page" : undefined}
 						onclick={() => (selected = account.id)}
 					>
 						<span class="row-name">{account.username}</span>
@@ -195,8 +220,12 @@
 			{@const account = working[selected]!}
 			<label>
 				username
-				<input type="text" bind:value={account.username} disabled={saving} />
+				<input type="text" bind:value={account.username} disabled={saving} aria-invalid={usernameChars()(account.username) !== undefined} />
 			</label>
+			{@const usernameError = usernameChars()(account.username)}
+			{#if usernameError}
+				<div class="form-error">{usernameError}</div>
+			{/if}
 			<label>
 				<input type="checkbox" bind:checked={account.isAdmin} disabled={saving} /> admin
 			</label>

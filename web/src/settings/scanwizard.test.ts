@@ -50,7 +50,7 @@ describe("injectCreds", () => {
 
 describe("maskUrlPassword", () => {
 	it("masks the password", () => {
-		expect(maskUrlPassword("rtsp://u:secret@h/x")).toBe("rtsp://u:***@h/x");
+		expect(maskUrlPassword("rtsp://u:secret@h/x")).toBe("rtsp://u:•••@h/x");
 	});
 });
 
@@ -59,7 +59,7 @@ describe("sanitizeMonitorName", () => {
 		expect(sanitizeMonitorName("front door!", "1.2.3.4")).toBe("frontdoor");
 	});
 	it("falls back to ip-derived name", () => {
-		expect(sanitizeMonitorName("", "192.168.1.5")).toBe("19216815");
+		expect(sanitizeMonitorName("", "192.168.1.5")).toBe("Camera-192-168-1-5");
 	});
 });
 

@@ -1418,3 +1418,123 @@ mod monitor_put_tests {
         assert_eq!(StatusCode::CONFLICT, resp.status());
     }
 }
+
+mod account_put_tests {
+    #![allow(clippy::unwrap_used)]
+    use crate::{ExpectQuery, account_put_handler};
+    use async_trait::async_trait;
+    use axum::{
+        extract::{Query, State},
+        http::StatusCode,
+    };
+    use common::{
+        AccountExpectation, AccountId, AccountSetRequest, AccountsMap, ArcAuth,
+        AuthAccountDeleteError, AuthAccountSetError, Authenticator, ValidateResponse,
+    };
+    use http::HeaderMap;
+    use std::sync::{Arc, Mutex};
+
+    type Seen = Arc<Mutex<Vec<AccountExpectation>>>;
+
+    struct CapturingAuth {
+        seen: Seen,
+        update_missing: bool,
+        create_exists: bool,
+    }
+
+    #[async_trait]
+    impl Authenticator for CapturingAuth {
+        async fn validate_request(&self, _req: &HeaderMap) -> ValidateResponse {
+            unimplemented!()
+        }
+        async fn accounts(&self) -> AccountsMap {
+            unimplemented!()
+        }
+        async fn account_set(
+            &self,
+            _req: AccountSetRequest,
+            expectation: AccountExpectation,
+        ) -> Result<bool, AuthAccountSetError> {
+            self.seen.lock().unwrap().push(expectation);
+            let id: AccountId = "aaaaaaaaaaaaaaaa".to_owned().try_into().unwrap();
+            if self.update_missing {
+                return Err(AuthAccountSetError::UpdateButMissing(id));
+            }
+            if self.create_exists {
+                return Err(AuthAccountSetError::CreateButExists(id));
+            }
+            Ok(false)
+        }
+        async fn account_delete(&self, _id: &AccountId) -> Result<(), AuthAccountDeleteError> {
+            unimplemented!()
+        }
+    }
+
+    fn req() -> AccountSetRequest {
+        AccountSetRequest {
+            id: "aaaaaaaaaaaaaaaa".to_owned().try_into().unwrap(),
+            username: "user".to_owned().try_into().unwrap(),
+            plain_password: Some("pass".to_owned()),
+            is_admin: false,
+        }
+    }
+
+    fn harness(update_missing: bool, create_exists: bool) -> (Seen, ArcAuth) {
+        let seen: Seen = Arc::new(Mutex::new(Vec::new()));
+        let auth: ArcAuth = Arc::new(CapturingAuth {
+            seen: seen.clone(),
+            update_missing,
+            create_exists,
+        });
+        (seen, auth)
+    }
+
+    async fn put(auth: ArcAuth, expect: Option<&str>) -> axum::response::Response {
+        account_put_handler(
+            State(auth),
+            Query(ExpectQuery {
+                expect: expect.map(str::to_owned),
+            }),
+            axum::Json(req()),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn no_expect_param_passes_none_expectation() {
+        let (seen, auth) = harness(false, false);
+        let res = put(auth, None).await;
+        assert_eq!(StatusCode::OK, res.status());
+        assert_eq!(&[AccountExpectation::None], seen.lock().unwrap().as_slice());
+    }
+
+    #[tokio::test]
+    async fn expect_update_reaches_plugin_and_updates_ok() {
+        let (seen, auth) = harness(false, false);
+        let res = put(auth, Some("update")).await;
+        assert_eq!(StatusCode::OK, res.status());
+        assert_eq!(&[AccountExpectation::Update], seen.lock().unwrap().as_slice());
+    }
+
+    #[tokio::test]
+    async fn update_but_missing_maps_to_409() {
+        let (_seen, auth) = harness(true, false);
+        let res = put(auth, Some("update")).await;
+        assert_eq!(StatusCode::CONFLICT, res.status());
+    }
+
+    #[tokio::test]
+    async fn create_but_exists_maps_to_409() {
+        let (_seen, auth) = harness(false, true);
+        let res = put(auth, Some("create")).await;
+        assert_eq!(StatusCode::CONFLICT, res.status());
+    }
+
+    #[tokio::test]
+    async fn invalid_expect_value_is_400_and_never_reaches_plugin() {
+        let (seen, auth) = harness(false, false);
+        let res = put(auth, Some("bogus")).await;
+        assert_eq!(StatusCode::BAD_REQUEST, res.status());
+        assert!(seen.lock().unwrap().is_empty());
+    }
+}

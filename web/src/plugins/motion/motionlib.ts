@@ -20,6 +20,8 @@ export interface ZoneWire {
 	sensitivity: number;
 	thresholdMin: number;
 	thresholdMax: number;
+	// Plugin config evolves — unknown keys must round-trip, not drop.
+	[key: string]: unknown;
 }
 
 export interface ZoneEditor {
@@ -29,42 +31,35 @@ export interface ZoneEditor {
 	sensitivity: number;
 	thresholdMin: number;
 	thresholdMax: number;
+	[key: string]: unknown;
 }
 
 export function denormalizeZones(zones: ZoneWire[]): ZoneEditor[] {
 	return zones.map((z) => ({
+		...z,
 		area: z.area.map(([x, y]) => [denormalizeMillionths(x), denormalizeMillionths(y)]),
-		enable: z.enable,
-		preview: z.preview,
-		sensitivity: z.sensitivity,
-		thresholdMin: z.thresholdMin,
-		thresholdMax: z.thresholdMax,
 	}));
 }
 
 export function normalizeZones(zones: ZoneEditor[]): ZoneWire[] {
 	return zones.map((z) => ({
+		...z,
 		area: z.area.map(([x, y]) => [normalizeMillionths(x), normalizeMillionths(y)]),
-		enable: z.enable,
-		preview: z.preview,
-		sensitivity: z.sensitivity,
-		thresholdMin: z.thresholdMin,
-		thresholdMax: z.thresholdMax,
 	}));
 }
 
 export function defaultZone(): ZoneEditor {
 	return {
 		area: [
-			[10, 10],
-			[90, 10],
-			[90, 90],
-			[10, 90],
+			[30, 20],
+			[70, 20],
+			[70, 80],
+			[30, 80],
 		],
 		enable: true,
-		preview: false,
-		sensitivity: 0,
-		thresholdMin: 0,
+		preview: true,
+		sensitivity: 8,
+		thresholdMin: 10,
 		thresholdMax: 100,
 	};
 }

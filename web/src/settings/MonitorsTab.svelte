@@ -64,6 +64,7 @@
 						type="button"
 						class="master-row"
 						class:selected={selected === monitor.id}
+						aria-current={selected === monitor.id ? "page" : undefined}
 						class:monitor-disabled={!monitor.enable}
 						onclick={() => trySwitch(monitor.id)}
 					>

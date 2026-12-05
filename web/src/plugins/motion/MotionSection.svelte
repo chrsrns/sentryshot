@@ -33,6 +33,23 @@
 	let zones = $state<ZoneEditor[]>([]);
 	let zonesLoaded = false;
 	let selectedZone = $state(0);
+	let stepSize = $state(4);
+	let selectedVertex = $state(0);
+	let deleteArmed = $state(false);
+	let shiftHeld = false;
+	let ctrlHeld = false;
+
+	function keyModifiers(e: KeyboardEvent) {
+		if (e.key === "Shift") shiftHeld = e.type === "keydown";
+		if (e.key === "Control") ctrlHeld = e.type === "keydown";
+		if (e.key !== "Shift" && e.key !== "Control") return;
+		// modifier chords scale nudge step: ctrl fine, shift coarse, both coarsest.
+		stepSize = ctrlHeld && shiftHeld ? 20 : shiftHeld ? 10 : ctrlHeld ? 1 : 4;
+	}
+
+	function setStepSize(v: number) {
+		stepSize = v;
+	}
 
 	$effect(() => {
 		// first render: denormalize wire zones once.
@@ -45,13 +62,15 @@
 	});
 
 	function writeBack() {
-		const next = {
+		// Spread the live wire object first — unknown plugin keys
+		// round-trip; the known keys overwrite them below.
+		form.motion = {
+			...(form.motion as object),
 			enable: motion.enable,
 			feedRate: motion.feedRate,
 			duration: motion.duration,
 			zones: normalizeZones(zones),
 		};
-		form.motion = next;
 	}
 
 	function update(patch: Partial<MotionForm>) {
@@ -72,9 +91,32 @@
 
 	function removeZone() {
 		if (zones.length <= 1) return;
+		if (!deleteArmed) {
+			deleteArmed = true;
+			return;
+		}
+		deleteArmed = false;
 		zones = zones.filter((_, i) => i !== selectedZone);
 		selectedZone = Math.max(0, selectedZone - 1);
 		writeBack();
+	}
+
+	function selectZone(i: number) {
+		selectedZone = i;
+		selectedVertex = 0;
+		deleteArmed = false;
+	}
+
+	function setVertexXY(axis: "x" | "y", raw: string) {
+		const z = zones[selectedZone];
+		if (!z || z.area.length === 0) return;
+		const v = Math.min(100, Math.max(0, Number(raw) || 0));
+		const index = Math.min(selectedVertex, z.area.length - 1);
+		const next = z.area.map((pt, i) => {
+			if (i !== index) return pt;
+			return (axis === "x" ? [v, pt[1]] : [pt[0], v]) as [number, number];
+		});
+		mutateZone(selectedZone, { area: next });
 	}
 
 	const monitorId = $derived(form.id);
@@ -82,6 +124,8 @@
 	const zone = $derived(zones[selectedZone]);
 	const colorMap = ["red", "green", "blue", "yellow", "purple", "orange", "grey", "cyan"];
 </script>
+
+<svelte:window onkeydown={keyModifiers} onkeyup={keyModifiers} />
 
 <div class="motion-section">
 	<label>
@@ -115,14 +159,24 @@
 	{#if motion.enable}
 		<div class="zones-editor">
 			<div class="zone-toolbar">
-				<select bind:value={selectedZone} {disabled}>
+				<select
+					value={selectedZone}
+					{disabled}
+					onchange={(e) => selectZone(Number(e.currentTarget.value))}
+				>
 					{#each zones as _, i (i)}
 						<option value={i}>zone {i}</option>
 					{/each}
 				</select>
 				<button type="button" {disabled} onclick={addZone}>+ zone</button>
-				<button type="button" disabled={disabled || zones.length <= 1} onclick={removeZone}>
-					− zone
+				<button
+					type="button"
+					class="zone-delete"
+					class:delete-armed={deleteArmed}
+					disabled={disabled || zones.length <= 1}
+					onclick={removeZone}
+				>
+					{deleteArmed ? "confirm delete?" : "− zone"}
 				</button>
 			</div>
 			{#if zone}
@@ -164,19 +218,70 @@
 						oninput={(e) => mutateZone(selectedZone, { thresholdMax: Number(e.currentTarget.value) })}
 					/>
 				</label>
+				<label class="zone-preview-toggle">
+					<input
+						type="checkbox"
+						checked={zone.preview}
+						{disabled}
+						onchange={(e) => mutateZone(selectedZone, { preview: e.currentTarget.checked })}
+					/>
+					preview zone overlay
+				</label>
 			{/if}
 			<div class="zone-preview">
 				<VideoPreview {monitorId} preferLowRes={hasSub} />
 				{#each zones as z, i (i)}
-					<div class="zone-overlay" class:zone-selected={i === selectedZone}>
-						<PolygonEditor
-							points={z.area}
-							color={colorMap[i % colorMap.length] ?? "#ff0000"}
-							{disabled}
-							onchange={(pts) => mutateZone(i, { area: pts })}
-						/>
-					</div>
+					{#if z.preview}
+						<div
+							class="zone-overlay"
+							class:zone-selected={i === selectedZone}
+							class:zone-locked={i !== selectedZone}
+							style:z-index={i === selectedZone ? 2 : 1}
+						>
+							<PolygonEditor
+								points={z.area}
+								color={colorMap[i % colorMap.length] ?? "#ff0000"}
+								{disabled}
+								enabled={i === selectedZone}
+								{stepSize}
+								onchange={(pts) => mutateZone(i, { area: pts })}
+								onselect={(v) => {
+									if (i === selectedZone) selectedVertex = v;
+								}}
+							/>
+						</div>
+					{/if}
 				{/each}
+			</div>
+			<div class="zone-step-row">
+				{#each [1, 4, 10, 20] as size (size)}
+					<button
+						type="button"
+						class:step-selected={stepSize === size}
+						{disabled}
+						onclick={() => setStepSize(size)}>{size}x</button
+					>
+				{/each}
+				<span class="zone-xy-inputs">
+					<input
+						type="number"
+						class="xy-x"
+						min="0"
+						max="100"
+						{disabled}
+						value={zone?.area[Math.min(selectedVertex, (zone?.area.length ?? 1) - 1)]?.[0] ?? 0}
+						onchange={(e) => setVertexXY("x", e.currentTarget.value)}
+					/>
+					<input
+						type="number"
+						class="xy-y"
+						min="0"
+						max="100"
+						{disabled}
+						value={zone?.area[Math.min(selectedVertex, (zone?.area.length ?? 1) - 1)]?.[1] ?? 0}
+						onchange={(e) => setVertexXY("y", e.currentTarget.value)}
+					/>
+				</span>
 			</div>
 		</div>
 	{/if}

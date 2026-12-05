@@ -9,8 +9,14 @@ export function required(msg = "required"): Rule {
 	return (v) => (v.trim() === "" ? msg : undefined);
 }
 
+// Server length limits count bytes (`str::len`), not utf-16 units —
+// a 30-char CJK name is 90 bytes and must fail here, not at the server.
+export function byteLen(v: string): number {
+	return new TextEncoder().encode(v).length;
+}
+
 export function maxLen(n: number): Rule {
-	return (v) => (v.length > n ? `max ${n} characters` : undefined);
+	return (v) => (byteLen(v) > n ? `max ${n} characters` : undefined);
 }
 
 // Monitor/account id charset: alphanumeric only, matching the server.
@@ -55,4 +61,18 @@ export function combine(...rules: Rule[]): Rule {
 export function monitorNameChars(): Rule {
 	return (v) =>
 		/^[\p{L}\p{N}_-]+$/u.test(v) ? undefined : "letters, digits, dash, underscore only — no spaces";
+}
+
+// Server Username charset: lowercase alphanumeric plus dash and
+// underscore — uppercase and everything else rejected. Non-empty,
+// max 64 bytes.
+export function usernameChars(): Rule {
+	return (v) => {
+		if (v === "") return "required";
+		if (!/^[\p{Ll}\p{N}_-]+$/u.test(v) || /[\p{Lu}]/u.test(v)) {
+			return "lowercase letters, digits, dash, underscore only";
+		}
+		if (!/^[a-z0-9_-]+$/.test(v)) return "lowercase letters, digits, dash, underscore only";
+		return byteLen(v) > 64 ? "max 64 characters" : undefined;
+	};
 }
