@@ -983,16 +983,19 @@
    visual box. Polygon vertex handles are exempt by omission: they are
    svg circles, never matched here. */
 
+.lane-narrow .settings-tab,
 .lane-narrow .detail-pane button,
 .lane-narrow .detail-pane input,
 .lane-narrow .detail-pane select,
 .lane-narrow .master-toolbar input,
 .lane-narrow .master-toolbar button,
+.lane-medium .settings-tab,
 .lane-medium .detail-pane button,
 .lane-medium .detail-pane input,
 .lane-medium .detail-pane select,
 .lane-medium .master-toolbar input,
 .lane-medium .master-toolbar button,
+.lane-touch .settings-tab,
 .lane-touch .detail-pane button,
 .lane-touch .detail-pane input,
 .lane-touch .detail-pane select,
