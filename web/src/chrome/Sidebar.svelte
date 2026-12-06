@@ -12,6 +12,9 @@
 
 	let { uiData, machine }: Props = $props();
 
+	let logoutArmed = $state(false);
+	let logoutTimer: ReturnType<typeof setTimeout>;
+
 	interface NavLink {
 		page: string;
 		href: string;
@@ -36,6 +39,26 @@
 	}
 </script>
 
+{#snippet logoutControl()}
+	{#if uiData.logout}
+		<a
+			href="logout"
+			class="chrome-logout"
+			class:armed={logoutArmed}
+			onclick={(e) => {
+				if (!logoutArmed) {
+					e.preventDefault();
+					logoutArmed = true;
+					clearTimeout(logoutTimer);
+					logoutTimer = setTimeout(() => (logoutArmed = false), 3000);
+				}
+			}}
+		>
+			{logoutArmed ? "Confirm logout?" : "Logout"}
+		</a>
+	{/if}
+{/snippet}
+
 {#snippet navLinks(rail: boolean)}
 	<nav aria-label="Main" class="chrome-nav">
 		{#each visible as link (link.page)}
@@ -58,10 +81,12 @@
 {#if mode === "expanded"}
 	<aside class="chrome-sidebar chrome-sidebar-expanded">
 		{@render navLinks(false)}
+		{@render logoutControl()}
 	</aside>
 {:else if mode === "rail"}
 	<aside class="chrome-sidebar chrome-sidebar-rail">
 		{@render navLinks(true)}
+		{@render logoutControl()}
 	</aside>
 {:else}
 	<Drawer
@@ -71,5 +96,6 @@
 		onclose={() => machine.closeOverlay()}
 	>
 		{@render navLinks(false)}
+		{@render logoutControl()}
 	</Drawer>
 {/if}

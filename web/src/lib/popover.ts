@@ -3,6 +3,11 @@
 // Popover primitive — hand-rolled because the browser floor (Firefox 101)
 // predates the Popover API (FF125). Anchored panel with viewport clamping,
 // menu semantics, focus management.
+//
+// Placement is caller-owned: the panel stays where it was declared (fixed
+// positioning makes DOM location irrelevant), so svelte-managed subtrees
+// are never moved. The primitive syncs the hidden attribute with open
+// state — panels should start hidden.
 
 const GAP = 6;
 const MARGIN = 8;
@@ -86,7 +91,7 @@ export function newPopover(invoker: HTMLElement, panel: HTMLElement): Popover {
 	function openIt() {
 		if (open) return;
 		open = true;
-		document.body.appendChild(panel);
+		panel.hidden = false;
 		place();
 		document.addEventListener("keydown", onKeydown, true);
 		document.addEventListener("mousedown", onDocMouseDown, true);
@@ -100,7 +105,7 @@ export function newPopover(invoker: HTMLElement, panel: HTMLElement): Popover {
 	function close() {
 		if (!open) return;
 		open = false;
-		panel.remove();
+		panel.hidden = true;
 		document.removeEventListener("keydown", onKeydown, true);
 		document.removeEventListener("mousedown", onDocMouseDown, true);
 		invoker.focus();

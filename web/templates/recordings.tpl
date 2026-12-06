@@ -50,9 +50,4 @@
 		</div>
 	</div>
 </body>
-<style>
-	#nav-link-recordings {
-		background: var(--color2);
-	}
-</style>
 {% include "html2" %}

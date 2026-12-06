@@ -235,3 +235,29 @@
 .chrome-options-choice.selected {
 	background: var(--color2);
 }
+
+/* Logout — bottom-anchored, two-step arm instead of confirm(). */
+.chrome-logout {
+	margin-top: auto;
+	margin-bottom: calc(var(--scale, 1) * 1rem);
+	margin-inline: calc(var(--scale, 1) * 0.75rem);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	text-align: center;
+	text-decoration: none;
+	color: var(--color-text, white);
+	background: var(--color2);
+	border-radius: var(--radius-lg, 4px);
+	min-height: 44px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	box-sizing: border-box;
+}
+
+.chrome-logout:hover {
+	background: var(--color3);
+}
+
+.chrome-logout.armed {
+	background: var(--color-red2, #a33);
+}

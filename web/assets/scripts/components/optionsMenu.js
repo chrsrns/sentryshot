@@ -19,16 +19,19 @@ import { newModalSelect } from "../components/modal.js";
 
 /** @param {Element[]} buttons */
 function newOptionsMenu(buttons) {
-	/** @type {HTMLButtonElement} */
-	// @ts-ignore
+	// Post-cutover the legacy chrome DOM is absent — every write here is a
+	// guarded no-op; the svelte chrome owns the menu via the bridge.
 	const $optionsBtn = document.getElementById("topbar-options-btn");
-	$optionsBtn.style.visibility = "visible";
+	if ($optionsBtn) {
+		$optionsBtn.style.visibility = "visible";
+	}
 
 	return {
 		elems: buttons,
 		/** @param {() => void} cb */
 		onMenuBtnclick(cb) {
-			document.getElementById("options-btn").addEventListener("click", cb);
+			const ob = document.getElementById("options-btn");
+			if (ob) ob.addEventListener("click", cb);
 		},
 	};
 }

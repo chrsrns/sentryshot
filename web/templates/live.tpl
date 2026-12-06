@@ -53,9 +53,4 @@
 	</div>
 </body>
 
-<style>
-	#nav-link-live {
-		background: var(--color2);
-	}
-</style>
 {% include "html2" %}

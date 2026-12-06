@@ -16,12 +16,14 @@ function invokerAt(r: Partial<DOMRect>): HTMLButtonElement {
 
 function panelWith(items: string[]): HTMLDivElement {
 	const panel = document.createElement("div");
+	panel.hidden = true;
 	for (const label of items) {
 		const it = document.createElement("button");
 		it.setAttribute("role", "menuitem");
 		it.textContent = label;
 		panel.appendChild(it);
 	}
+	document.body.appendChild(panel);
 	return panel;
 }
 

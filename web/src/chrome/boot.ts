@@ -18,6 +18,9 @@ export function bootChrome(doc: Document = document): boolean {
 	// Validate the bootstrap before mutating anything — a missing ui-data
 	// tag means the server shell is broken, fail loud and early.
 	const uiData = parseUiData(doc);
+	// The server titlecases currentPage for display; chrome internals
+	// (nav comparison, options-registry keys) use lowercase uniformly.
+	uiData.currentPage = uiData.currentPage.toLowerCase();
 
 	const root = doc.createElement("div");
 	root.id = "chrome-root";

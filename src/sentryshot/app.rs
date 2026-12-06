@@ -23,7 +23,7 @@ use log::{
 use monitor::{InitializeMonitorManagerError, MonitorManager};
 use monitor_groups::{ArcMonitorGroups, CreateMonitorGroupsError, MonitorGroups};
 use plugin::{
-    Application, PluginManager, PreLoadPluginsError, PreLoadedPlugins, pre_load_plugins,
+    Application, PluginManager, PluginUiDataError, PreLoadPluginsError, PreLoadedPlugins, pre_load_plugins,
     types::{NewAuthError, Router},
 };
 use rand::{Rng, distr::Alphanumeric};
@@ -69,6 +69,9 @@ pub enum RunError {
     #[error("prepare plugins: {0}")]
     PreparePlugins(#[from] PreLoadPluginsError),
 
+    #[error("plugin ui_data: {0}")]
+    PluginUiData(#[from] PluginUiDataError),
+
     #[error("create log db: {0}")]
     NewLogDb(#[from] CreateLogDBError),
 
@@ -91,7 +94,7 @@ pub enum RunError {
 pub async fn run(rt_handle: Handle, config_path: &PathBuf) -> Result<(), RunError> {
     // Initialize app.
     let (mut app, pre_loaded_plugins) = App::new(rt_handle.clone(), config_path).await?;
-    let mut plugin_manager = PluginManager::new(pre_loaded_plugins, &app);
+    let mut plugin_manager = PluginManager::new(pre_loaded_plugins, &app)?;
     app.setup_routes(&mut plugin_manager)?;
 
     // Run app.
@@ -279,6 +282,7 @@ impl App {
             self.recdb.clone(),
             templates,
             self.plugin_names.clone(),
+            plugin_manager.ui_data_contributions().clone(),
             time_zone,
             self.env.flags(),
         ));

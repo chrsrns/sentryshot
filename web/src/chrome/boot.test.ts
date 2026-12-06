@@ -68,4 +68,18 @@ describe("bootChrome", () => {
 		doc.body.appendChild(content);
 		expect(() => bootChrome(doc)).toThrow(/ui-data/);
 	});
+
+	it("normalizes titlecased currentPage to lowercase", () => {
+		const doc = document.implementation.createHTMLDocument();
+		const script = doc.createElement("script");
+		script.id = "ui-data";
+		script.textContent = JSON.stringify({ csrfToken: "t", currentPage: "Live", isAdmin: true });
+		doc.body.appendChild(script);
+		const content = doc.createElement("div");
+		content.id = "content";
+		doc.body.appendChild(content);
+		bootChrome(doc);
+		const link = doc.querySelector(".chrome-nav-link");
+		expect(link?.getAttribute("aria-current")).toBe("page");
+	});
 });

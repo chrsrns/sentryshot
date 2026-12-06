@@ -74,6 +74,7 @@ export function tooltip(node: HTMLElement, text: string) {
 	}
 
 	function schedule() {
+		if (!text) return; // empty label — action inert, allows conditional use
 		if (timer) clearTimeout(timer);
 		timer = setTimeout(show, DELAY_MS);
 	}

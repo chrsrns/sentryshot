@@ -66,7 +66,7 @@
 		<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" />
 	</button>
 
-	<div bind:this={menu} class="chrome-options-menu" class:coarse role="menu">
+	<div bind:this={menu} class="chrome-options-menu" class:coarse role="menu" hidden>
 		{#each items as item (item.id)}
 			<button
 				class="chrome-options-row"
