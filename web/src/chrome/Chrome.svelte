@@ -1,16 +1,27 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 
 <script lang="ts">
-	// Minimal scaffold shell — topbar/sidebar/content layout lands in the
-	// sidebar task. The content slot is deliberately empty in template:
-	// the server-rendered #content subtree is adopted into it post-mount
-	// and must never hold svelte-managed children (reconciliation wipes).
-	let mode = $state<"expanded" | "rail" | "overlay-closed" | "overlay-open">(
-		"expanded",
-	);
-	void mode;
+	import type { UiData } from "../lib/wire-types";
+	import { newSidebarMode } from "./sidebarmode.svelte";
+	import Sidebar from "./Sidebar.svelte";
+	import Topbar from "./Topbar.svelte";
+	import "./chrome.css";
+
+	interface Props {
+		uiData: UiData;
+	}
+
+	let { uiData }: Props = $props();
+
+	const machine = newSidebarMode();
+	const mode = $derived(machine.mode());
 </script>
 
-<div class="chrome-shell">
+<div class="chrome-shell chrome-mode-{mode}" class:chrome-coarse={machine.coarse()}>
+	<Topbar {uiData} {machine} />
+	<Sidebar {uiData} {machine} />
+	<!-- The content slot is deliberately empty in template: the
+	     server-rendered #content subtree is adopted into it post-mount and
+	     must never hold svelte-managed children (reconciliation wipes). -->
 	<div class="chrome-content-slot"></div>
 </div>

@@ -17,12 +17,12 @@ export function bootChrome(doc: Document = document): boolean {
 	}
 	// Validate the bootstrap before mutating anything — a missing ui-data
 	// tag means the server shell is broken, fail loud and early.
-	parseUiData(doc);
+	const uiData = parseUiData(doc);
 
 	const root = doc.createElement("div");
 	root.id = "chrome-root";
 	doc.body.prepend(root);
-	mount(Chrome, { target: root });
+	mount(Chrome, { target: root, props: { uiData } });
 
 	// DOM adoption: move (not copy) the server-rendered content subtree
 	// into the chrome layout. The slot renders zero svelte-managed

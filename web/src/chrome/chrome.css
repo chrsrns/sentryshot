@@ -1,0 +1,167 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* Chrome shell layout. Chrome owns all offsets — the content slot gets a
+   top offset for the topbar and a left offset per sidebar mode. The
+   viewport width is the correct input here (chrome IS viewport-level);
+   lane content inside the slot keeps its own ResizeObserver lanes. */
+
+.chrome-shell {
+	--chrome-topbar-h: calc(var(--scale, 1) * 4rem);
+	--chrome-sidebar-w: calc(var(--scale, 1) * 18rem);
+	--chrome-rail-w: calc(var(--scale, 1) * 4.5rem);
+	position: fixed;
+	inset: 0;
+	display: block;
+}
+
+.chrome-topbar {
+	position: absolute;
+	top: 0;
+	left: 0;
+	right: 0;
+	height: var(--chrome-topbar-h);
+	background: var(--color1);
+	display: flex;
+	align-items: center;
+	z-index: 50;
+}
+
+.chrome-topbar-btn {
+	height: var(--chrome-topbar-h);
+	aspect-ratio: 1;
+	background: transparent;
+	border: none;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+}
+
+.chrome-topbar-btn img {
+	width: 60%;
+	height: 60%;
+}
+
+.chrome-topbar-page {
+	flex: 1;
+	text-align: center;
+	font-size: calc(var(--scale, 1) * 1.5rem);
+	color: var(--color-text, white);
+	margin: 0;
+}
+
+.chrome-sidebar {
+	position: absolute;
+	top: var(--chrome-topbar-h);
+	bottom: 0;
+	left: 0;
+	background: var(--color1);
+	z-index: 50;
+	overflow-x: hidden;
+	transition: width 400ms;
+}
+
+.chrome-sidebar-expanded {
+	width: var(--chrome-sidebar-w);
+}
+
+.chrome-sidebar-rail {
+	width: var(--chrome-rail-w);
+}
+
+.chrome-nav {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.chrome-nav-link {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--scale, 1) * 0.75rem);
+	padding: calc(var(--scale, 1) * 0.75rem) calc(var(--scale, 1) * 1rem);
+	text-decoration: none;
+	color: var(--color-text, white);
+	border-left: calc(var(--scale, 1) * 0.25rem) solid transparent;
+	min-height: calc(var(--scale, 1) * 3rem);
+	box-sizing: border-box;
+	position: relative;
+}
+
+.chrome-nav-link:hover {
+	background: var(--color2);
+}
+
+.chrome-nav-link.active {
+	background: var(--color2);
+	border-left-color: var(--color-accent, #4da3ff);
+}
+
+.chrome-nav-icon {
+	width: calc(var(--scale, 1) * 1.5rem);
+	height: calc(var(--scale, 1) * 1.5rem);
+	flex-shrink: 0;
+}
+
+/* Hit targets: 44px minimum on narrow layouts or coarse pointers. */
+.chrome-mode-overlay-open .chrome-nav-link,
+.chrome-mode-overlay-closed .chrome-nav-link,
+.chrome-coarse .chrome-nav-link {
+	min-height: 44px;
+}
+
+.chrome-coarse .chrome-topbar-btn,
+.chrome-mode-overlay-open .chrome-topbar-btn,
+.chrome-mode-overlay-closed .chrome-topbar-btn {
+	min-width: 44px;
+	min-height: 44px;
+}
+
+/* Content slot offsets per mode. */
+.chrome-content-slot {
+	position: absolute;
+	top: var(--chrome-topbar-h);
+	right: 0;
+	bottom: 0;
+	left: 0;
+	transition: left 400ms;
+	overflow: auto;
+}
+
+.chrome-mode-expanded .chrome-content-slot {
+	left: var(--chrome-sidebar-w);
+}
+
+.chrome-mode-rail .chrome-content-slot {
+	left: var(--chrome-rail-w);
+}
+
+/* Drawer primitive visibility + placement. The primitive syncs the hidden
+   attribute; these styles only cover presentation. */
+.drawer {
+	position: fixed;
+	top: 0;
+	bottom: 0;
+	left: 0;
+	width: min(calc(var(--scale, 1) * 18rem), 85vw);
+	background: var(--color1);
+	z-index: 90;
+	overflow-x: hidden;
+	transition: transform 400ms;
+}
+
+.drawer[hidden] {
+	display: none;
+}
+
+.drawer-backdrop {
+	position: fixed;
+	inset: 0;
+	background: rgb(0 0 0 / 50%);
+	z-index: 89;
+}
+
+.drawer-backdrop[hidden] {
+	display: none;
+}

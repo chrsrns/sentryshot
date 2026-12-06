@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
+<script lang="ts">
+	import type { UiData } from "../lib/wire-types";
+	import type { SidebarModeMachine } from "./sidebarmode.svelte";
+
+	interface Props {
+		uiData: UiData;
+		machine: SidebarModeMachine;
+	}
+
+	let { uiData, machine }: Props = $props();
+	const mode = $derived(machine.mode());
+	const wide = $derived(machine.isWide());
+
+	const pageNames: Record<string, string> = {
+		live: "Live",
+		recordings: "Recordings",
+		settings: "Settings",
+		logs: "Logs",
+	};
+</script>
+
+<header class="chrome-topbar">
+	{#if !wide}
+		<button
+			class="chrome-topbar-btn"
+			aria-label="Open navigation"
+			onclick={() => machine.openOverlay()}
+		>
+			<img class="icon-filter" src="assets/icons/feather/menu.svg" alt="" />
+		</button>
+	{:else}
+		<button
+			class="chrome-topbar-btn"
+			aria-label={mode === "rail" ? "Expand sidebar" : "Collapse sidebar"}
+			onclick={() => (mode === "rail" ? machine.expand() : machine.collapse())}
+		>
+			<img class="icon-filter" src="assets/icons/feather/menu.svg" alt="" />
+		</button>
+	{/if}
+	{#if !wide}
+		<h1 class="chrome-topbar-page">{pageNames[uiData.currentPage] ?? uiData.currentPage}</h1>
+	{/if}
+</header>
