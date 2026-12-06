@@ -76,7 +76,7 @@ export function newLogFeed(): LogFeed {
 				emitError({ kind: "feed", status: 0, body: String(error) });
 				return;
 			}
-			const fresh = logs.filter((e) => {
+			const fresh = (logs ?? []).filter((e) => {
 				const k = key(e);
 				if (seen.has(k)) return false;
 				seen.add(k);
@@ -116,7 +116,7 @@ export function newLogFeed(): LogFeed {
 				loaderExhausted = true;
 				return;
 			}
-			const fresh = logs.filter((e) => {
+			const fresh = (logs ?? []).filter((e) => {
 				const k = key(e);
 				if (seen.has(k)) return false;
 				seen.add(k);
