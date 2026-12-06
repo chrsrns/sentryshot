@@ -103,9 +103,14 @@
 <div class="logs-app">
 	<div class="logs-toolbar">
 		<span class="logs-title">Logs</span>
-		<button class="logs-chip" onclick={() => (drawerOpen = true)}>level: {filterState.chips().level}</button>
-		<button class="logs-chip" onclick={() => (drawerOpen = true)}>monitor: {filterState.chips().monitors}</button>
-		<button class="logs-chip" onclick={() => (drawerOpen = true)}>sources: {filterState.chips().sources}</button>
+		<span class="logs-filter-control" role="group" aria-label="Log filters">
+			<button class="logs-filter-icon-segment" aria-label="Open filters" bind:this={filterBtn} onclick={() => (drawerOpen = true)}>
+				<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" />
+			</button>
+			<button class="logs-chip" onclick={() => (drawerOpen = true)}><span class="chip-prefix">level: </span>{filterState.chips().level}</button>
+			<button class="logs-chip" onclick={() => (drawerOpen = true)}><span class="chip-prefix">monitor: </span>{filterState.chips().monitors}</button>
+			<button class="logs-chip" onclick={() => (drawerOpen = true)}><span class="chip-prefix">sources: </span>{filterState.chips().sources}</button>
+		</span>
 		{#if feedStatus.state() === "sustained"}
 			<button
 				class="logs-status-indicator sustained"
@@ -114,9 +119,6 @@
 		{:else if feedStatus.state() === "degraded"}
 			<span class="logs-status-indicator">Reconnecting…</span>
 		{/if}
-		<button class="logs-filter-btn" aria-label="Open filters" bind:this={filterBtn} onclick={() => (drawerOpen = true)}>
-			<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" /><span class="logs-filter-label">Filters</span>
-		</button>
 	</div>
 	<div class="logs-list" bind:this={listEl}>
 		{#each entries as entry (entry.time + entry.source + entry.message + (entry.monitorID ?? ""))}

@@ -65,6 +65,40 @@ describe("logsapp", () => {
 		expect(screen.getByText("hello-world")).toBeTruthy();
 	});
 
+	it("filter control is one merged component with icon segment leading", async () => {
+		mockFetch(() => []);
+		const { container } = render(LogsApp, { uiData: uiData() });
+		const control = container.querySelector(".logs-filter-control");
+		expect(control).toBeTruthy();
+		// Icon segment is the first child of the control.
+		const first = control?.firstElementChild;
+		expect(first?.classList.contains("logs-filter-icon-segment")).toBe(true);
+		// All filter segments live inside the single control.
+		const segments = control?.querySelectorAll(".logs-chip");
+		expect(segments?.length).toBe(3);
+	});
+
+	it("every segment of the merged control opens the drawer", async () => {
+		mockFetch(() => []);
+		const { container } = render(LogsApp, { uiData: uiData() });
+		const control = container.querySelector(".logs-filter-control") as HTMLElement;
+		for (const btn of control.querySelectorAll("button")) {
+			(btn as HTMLButtonElement).click();
+			expect(document.querySelector(".filter-drawer")).toBeTruthy();
+			// close for next iteration
+			document.querySelector<HTMLElement>(".filter-drawer .filter-clear")?.click();
+		}
+		expect(control.querySelectorAll("button").length).toBeGreaterThanOrEqual(4);
+	});
+
+	it("chip label prefixes are separate spans so narrow css can drop them", async () => {
+		mockFetch(() => []);
+		const { container } = render(LogsApp, { uiData: uiData() });
+		const prefixes = container.querySelectorAll(".logs-chip .chip-prefix");
+		expect(prefixes.length).toBe(3);
+		expect((prefixes[0] as HTMLElement).textContent).toContain("level:");
+	});
+
 	it("entries render newest first", async () => {
 		const now = Date.now() * 1000;
 		mockFetch((url) => url.includes("query")
