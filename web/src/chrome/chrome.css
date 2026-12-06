@@ -23,7 +23,9 @@
 	background: var(--color1);
 	display: flex;
 	align-items: center;
-	z-index: 50;
+	/* Must outrank the sidebar: the options popover cannot escape this
+	   stacking context, and same-z sidebar paints later in DOM order. */
+	z-index: 51;
 }
 
 .chrome-topbar-btn {
@@ -179,6 +181,7 @@
 
 /* Options menu — anchored popover with icon+label rows. */
 .chrome-options-btn {
+	margin-left: auto;
 	height: var(--chrome-topbar-h);
 	aspect-ratio: 1;
 	background: transparent;
