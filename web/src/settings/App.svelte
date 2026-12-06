@@ -26,7 +26,6 @@
 		anySelection,
 	} from "../lib/narrowhistory.svelte";
 	import BackDecisionHost from "../lib/components/BackDecisionHost.svelte";
-	import Toasts from "../lib/components/Toasts.svelte";
 
 	type Tab = "monitors" | "groups" | "accounts";
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
@@ -145,6 +144,5 @@
 			{oncreated}
 		/>
 	{/if}
-	<Toasts />
 </div>
 {/if}

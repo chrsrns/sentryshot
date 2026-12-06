@@ -8,8 +8,21 @@ import { resolve } from "node:path";
 // the RustEmbed asset dir embeds them like any other asset and the tpl
 // script tags stay stable. Single self-contained ES module per page:
 // inlineDynamicImports collapses the chunk graph into the entry file.
-// Multi-input + inlineDynamicImports is a rollup conflict, so lanes
-// beyond settings build as separate invocations (future lane decision).
+// Multi-input + inlineDynamicImports is a rollup conflict, so each lane
+// builds as a separate invocation selected by the LANE env var.
+// emptyOutDir stays false: lanes share the dist dir and a wiping build
+// would delete the other lanes' outputs — each lane overwrites its own
+// stable-named file on rebuild, which is correct for a fixed lane set.
+const laneInputs: Record<string, string> = {
+	settings: "src/settings/boot.ts",
+	chrome: "src/chrome/boot.ts",
+	logs: "src/logs/boot.ts",
+};
+const lane = process.env.LANE ?? "settings";
+if (!(lane in laneInputs)) {
+	throw new Error(`unknown lane: ${lane}`);
+}
+
 export default defineConfig({
 	plugins: [svelte()],
 	// Vitest runs in node — without the svelte export condition it resolves
@@ -20,12 +33,12 @@ export default defineConfig({
 	root: resolve(__dirname, "src"),
 	build: {
 		outDir: resolve(__dirname, "assets/dist"),
-		emptyOutDir: true,
+		emptyOutDir: false,
 		sourcemap: true,
 		minify: "esbuild",
 		rollupOptions: {
 			input: {
-				settings: resolve(__dirname, "src/settings/boot.ts"),
+				[lane]: resolve(__dirname, laneInputs[lane]),
 			},
 			output: {
 				format: "es",

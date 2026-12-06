@@ -26,7 +26,7 @@ interface RouterLog {
 	blocked: number;
 }
 
-function makeRouter(guard: () => string = () => "allow") {
+function makeRouter(guard: () => "allow" | "needs-confirm" | "blocked-saving" = () => "allow") {
 	const log: RouterLog = { selects: [], clears: [], resets: [], blocked: 0 };
 	const router = {
 		guard,

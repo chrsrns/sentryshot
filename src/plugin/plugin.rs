@@ -15,6 +15,7 @@ use libloading::{Library, Symbol};
 use sentryshot_util::Frame;
 use serde_json::Value;
 use std::{
+    collections::HashMap,
     ffi::{CStr, c_char},
     path::{Path, PathBuf},
     process,
@@ -37,6 +38,14 @@ pub trait PreLoadPlugin {
 pub trait Plugin {
     fn edit_templates(&self, _templates: &mut Templates) {}
     fn edit_assets(&self, _assets: &mut Assets) {}
+
+    // Key/value contributions to the templater ui_data bootstrap,
+    // collected once at construction. Keys must not shadow templater
+    // builtins — a collision is a boot-time fail-closed error naming the
+    // plugin and key.
+    fn ui_data(&self) -> Vec<(String, serde_json::Value)> {
+        Vec::new()
+    }
     fn route(&self, router: Router) -> Router {
         router
     }
@@ -261,34 +270,90 @@ impl PreLoadedPlugins {
     }
 }
 
+// Templater ui_data builtin keys — plugin contributions must never shadow
+// these; the set is authoritative and extended only with the templater.
+pub const UI_DATA_BUILTIN_KEYS: &[&str] = &[
+    "csrfToken",
+    "isAdmin",
+    "monitors",
+    "plugins",
+    "monitorsInfo",
+    "monitorGroups",
+    "logSources",
+    "tz",
+    "flags",
+    "currentPage",
+    "timeOfOldestRecording",
+];
+
+#[derive(Debug, Error)]
+pub enum PluginUiDataError {
+    #[error("plugin '{plugin}' ui_data key '{key}' shadows a templater builtin key")]
+    ShadowsBuiltin { plugin: String, key: String },
+}
+
+// Fold one plugin's contributions into the collection. Plugin→builtin
+// shadowing fails closed naming both; plugin↔plugin duplicates resolve
+// deterministically registration-order last-wins.
+fn collect_ui_data(
+    into: &mut HashMap<String, serde_json::Value>,
+    plugin: &str,
+    contributions: Vec<(String, serde_json::Value)>,
+) -> Result<(), PluginUiDataError> {
+    for (key, value) in contributions {
+        if UI_DATA_BUILTIN_KEYS.contains(&key.as_str()) {
+            return Err(PluginUiDataError::ShadowsBuiltin {
+                plugin: plugin.to_owned(),
+                key,
+            });
+        }
+        into.insert(key, value);
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct PluginManager {
-    plugins: Vec<Arc<dyn Plugin + Send + Sync>>,
+    plugins: Vec<(String, Arc<dyn Plugin + Send + Sync>)>,
+    ui_data_contributions: HashMap<String, serde_json::Value>,
 }
 
 impl PluginManager {
-    pub fn new(prepared_plugins: PreLoadedPlugins, app: &dyn Application) -> Self {
+    pub fn new(
+        prepared_plugins: PreLoadedPlugins,
+        app: &dyn Application,
+    ) -> Result<Self, PluginUiDataError> {
         let logger = app.logger();
         let log = |msg: &str| {
             logger.log(LogEntry::new2(LogLevel::Info, "app", msg));
         };
         let mut plugins = Vec::new();
+        let mut ui_data_contributions = HashMap::new();
         for (name, load_fn) in prepared_plugins.load_fns {
             log(&format!("loading plugin {name}"));
             let plugin = load_fn(app);
-            plugins.push(plugin);
+            collect_ui_data(&mut ui_data_contributions, &name, plugin.ui_data())?;
+            plugins.push((name, plugin));
         }
-        PluginManager { plugins }
+        Ok(PluginManager {
+            plugins,
+            ui_data_contributions,
+        })
+    }
+
+    #[must_use]
+    pub fn ui_data_contributions(&self) -> &HashMap<String, serde_json::Value> {
+        &self.ui_data_contributions
     }
 
     pub fn edit_templates_hooks(&self, templates: &mut Templates) {
-        for plugin in &self.plugins {
+        for (_, plugin) in &self.plugins {
             plugin.edit_templates(templates);
         }
     }
 
     pub fn edit_assets_hooks(&self, assets: &mut Assets) {
-        for plugin in &self.plugins {
+        for (_, plugin) in &self.plugins {
             plugin.edit_assets(assets);
         }
     }
@@ -296,7 +361,7 @@ impl PluginManager {
     #[must_use]
     pub fn router_hooks(&self, router: Router) -> Router {
         let mut router = router;
-        for plugin in &self.plugins {
+        for (_, plugin) in &self.plugins {
             router = plugin.route(router);
         }
         router
@@ -307,7 +372,7 @@ impl PluginManager {
 impl MonitorHooks for PluginManager {
     async fn on_monitor_start(&self, token: CancellationToken, monitor: ArcMonitor) {
         let plugins = self.plugins.clone();
-        for plugin in plugins {
+        for (_, plugin) in plugins {
             // Execute every call in a co-routine to avoid blocking.
             let token = token.clone();
             let monitor = monitor.clone();
@@ -318,14 +383,14 @@ impl MonitorHooks for PluginManager {
     }
     fn on_thumb_save(&self, config: &MonitorConfig, mut frame: Frame) -> Frame {
         let plugins = self.plugins.clone();
-        for plugin in plugins {
+        for (_, plugin) in plugins {
             frame = plugin.on_thumb_save(config, frame);
         }
         frame
     }
     async fn on_event(&self, event: Event, config: MonitorConfig) {
         let plugins = self.plugins.clone();
-        for plugin in plugins {
+        for (_, plugin) in plugins {
             // Execute every call in a co-routine to avoid blocking.
             let event = event.clone();
             let config = config.clone();
@@ -335,7 +400,7 @@ impl MonitorHooks for PluginManager {
         }
     }
     fn migrate_monitor(&self, config: &mut Value) -> Result<(), DynError> {
-        for plugin in &self.plugins {
+        for (_, plugin) in &self.plugins {
             plugin.migrate_monitor(config)?;
         }
         Ok(())
@@ -395,5 +460,45 @@ mod plugin_names_tests {
     #[test]
     fn plugin_names_empty_when_nothing_loaded() {
         assert!(PreLoadedPlugins::default().plugin_names().is_empty());
+    }
+
+    #[test]
+    fn ui_data_collision_with_builtin_fails_naming_plugin_and_key() {
+        let mut into = HashMap::new();
+        let err = collect_ui_data(
+            &mut into,
+            "evil_plugin",
+            vec![("csrfToken".to_owned(), serde_json::Value::Null)],
+        )
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(msg.contains("evil_plugin"), "names plugin: {msg}");
+        assert!(msg.contains("csrfToken"), "names key: {msg}");
+    }
+
+    #[test]
+    fn ui_data_every_builtin_key_rejected() {
+        for builtin in UI_DATA_BUILTIN_KEYS {
+            let mut into = HashMap::new();
+            assert!(
+                collect_ui_data(&mut into, "p", vec![((*builtin).to_owned(), serde_json::Value::Null)]).is_err(),
+                "builtin {builtin} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_data_plugin_duplicate_last_wins() {
+        let mut into = HashMap::new();
+        collect_ui_data(&mut into, "a", vec![("k".to_owned(), serde_json::json!(1))]).unwrap();
+        collect_ui_data(&mut into, "b", vec![("k".to_owned(), serde_json::json!(2))]).unwrap();
+        assert_eq!(into["k"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn ui_data_custom_keys_accepted() {
+        let mut into = HashMap::new();
+        collect_ui_data(&mut into, "auth_basic", vec![("logout".to_owned(), serde_json::json!(true))]).unwrap();
+        assert_eq!(into["logout"], serde_json::json!(true));
     }
 }

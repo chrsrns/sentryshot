@@ -33,6 +33,7 @@
 		window.uiData = uiData;
 		init(uiData);
 	</script>
+	<script type="module" src="assets/dist/chrome.js" defer></script>
 </head>
 <body class="flex" style="height: 100dvh; margin: 0; background-color: var(--color0)">
 	{% include "sidebar" %}
@@ -49,9 +50,4 @@
 		</div>
 	</div>
 </body>
-<style>
-	#nav-link-recordings {
-		background: var(--color2);
-	}
-</style>
 {% include "html2" %}

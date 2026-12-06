@@ -4,9 +4,12 @@
 
 import { sortByName } from "./libs/common.js";
 import {
-	newOptionsMenu,
-	newOptionsBtn,
 	newOptionsMenuBtn,
+	chromeRegister,
+	ensureChromeBridge,
+	chromeUpdate,
+	chromeRegisterGridSize,
+	chromeRegisterGroups,
 } from "./components/optionsMenu.js";
 import { newStreamer, newStreamerBtn } from "./components/streamer.js";
 import { newLivePtz } from "./components/ptz.js";
@@ -143,9 +146,13 @@ const preferLowResByDefault = false;
  */
 
 /**
+ * Resolution ops — single behavior source shared by the legacy button and
+ * the chrome adapter registration.
+ *
  * @param {ResBtnContent} content
+ * @param {(preferLow: boolean) => void=} onchange
  */
-function resBtn(content) {
+function newResOps(content, onchange) {
 	const getRes = () => {
 		const saved = localStorage.getItem("preferLowRes");
 		if (saved) {
@@ -153,26 +160,36 @@ function resBtn(content) {
 		}
 		return preferLowResByDefault;
 	};
-
-	const elem = newOptionsMenuBtn(() => {
-		setRes(!getRes());
-		content.reset();
-	});
-
 	/** @param {boolean} preferLow */
-	const setRes = (preferLow) => {
+	const setRes = (preferLow, notify = true) => {
 		localStorage.setItem("preferLowRes", String(preferLow));
-		if (preferLow) {
-			elem.textContent = "SD";
-			content.setPreferLowRes(true);
-		} else {
-			elem.textContent = "HD";
-			content.setPreferLowRes(false);
-		}
+		content.setPreferLowRes(preferLow);
+		if (notify && onchange) onchange(preferLow);
 	};
+	// Initial application: listeners initialize themselves from getRes, so
+	// the hook stays silent here.
+	setRes(getRes(), false);
+	return {
+		getRes,
+		setRes,
+		toggle() {
+			setRes(!getRes());
+			content.reset();
+		},
+	};
+}
 
-	setRes(getRes());
-
+/**
+ * @param {ResBtnContent} content
+ */
+function resBtn(content) {
+	const ops = newResOps(content, (preferLow) => {
+		elem.textContent = preferLow ? "SD" : "HD";
+		chromeUpdate("resolution", { state: preferLow ? "SD" : "HD" });
+	});
+	const elem = newOptionsMenuBtn(ops.toggle);
+	elem.textContent = ops.getRes() ? "SD" : "HD";
+	elem.resOps = ops;
 	return elem;
 }
 
@@ -187,29 +204,25 @@ function init(uiData) {
 		configs: uiData.monitors,
 	});
 
-	/** @type {Element[]} */
-	let buttons = [...newOptionsBtn.gridSize(viewer), resBtn(viewer)];
-	// Add the group picker if there are any groups.
+	const resolutionBtn = resBtn(viewer);
+	const resBtnSharedOps = resolutionBtn.resOps;
+	chromeRegisterGridSize("live", viewer);
+	const res = resBtnSharedOps;
+	chromeRegister({
+		page: "live",
+		id: "resolution",
+		kind: "action",
+		icon: "video",
+		label: "Resolution",
+		state: res.getRes() ? "SD" : "HD",
+		onAction: res.toggle,
+	});
 	if (Object.keys(uiData.monitorGroups).length > 0) {
-		const group = newOptionsBtn.monitorGroup(uiData.monitorGroups, viewer);
-		buttons = [...buttons, ...group.elems];
+		chromeRegisterGroups("live", uiData.monitorGroups, viewer);
 	}
 
-	const optionsMenu = newOptionsMenu(buttons);
-	document.getElementById("options-menu").replaceChildren(...optionsMenu.elems);
-
-	/** @type {number[]} */
-	const clicks = [];
-	optionsMenu.onMenuBtnclick(() => {
-		const now = Date.now();
-		clicks.push(now);
-		if (clicks.length >= 6) {
-			const timeOfOldestClick = clicks.shift();
-			if (now - timeOfOldestClick < 2000) {
-				viewer.enableDebugging();
-			}
-		}
-	});
+	ensureChromeBridge();
+	window.chromeOptions.onEgg = () => viewer.enableDebugging();
 
 	viewer.reset();
 

@@ -1,0 +1,241 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* Logs lane base — component styles are scoped; this carries only the
+   lane-level fill so the content slot becomes a full-height column. */
+
+#content {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+
+.logs-app {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	color: var(--color-text, white);
+}
+
+.logs-toolbar {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--scale, 1) * 0.5rem);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	background: var(--color1);
+	flex-wrap: wrap;
+}
+
+/* Merged filter control — one visual component: icon segment leading,
+   chip segments behind hairline dividers. Every segment opens the drawer. */
+.logs-filter-control {
+	display: inline-flex;
+	align-items: stretch;
+	background: var(--color2);
+	border-radius: var(--radius-lg, 4px);
+	overflow: hidden;
+	min-width: 0;
+}
+
+.logs-filter-control button {
+	background: transparent;
+	border: none;
+	color: var(--color-text, white);
+	cursor: pointer;
+	font-family: inherit;
+	font-size: calc(var(--scale, 1) * 0.95rem);
+	padding: calc(var(--scale, 1) * 0.35rem) calc(var(--scale, 1) * 0.8rem);
+}
+
+.logs-filter-control button:hover {
+	background: var(--color3);
+}
+
+.logs-filter-control button + button {
+	border-left: 1px solid var(--color3, #444);
+}
+
+.logs-filter-icon-segment {
+	background: var(--color3) !important;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.logs-filter-icon-segment img {
+	width: calc(var(--scale, 1) * 1.4rem);
+	height: calc(var(--scale, 1) * 1.4rem);
+}
+
+/* Legacy style.css forces span block-level lane-wide — prefixes are inline. */
+.logs-filter-control .chip-prefix {
+	display: inline;
+}
+
+/* Narrow: label prefixes drop — position carries meaning. */
+@media (width < 48em) {
+	.logs-filter-control .chip-prefix {
+		display: none;
+	}
+}
+
+.logs-status-indicator {
+	font-size: calc(var(--scale, 1) * 0.9rem);
+	opacity: 0.8;
+}
+
+button.logs-status-indicator.sustained {
+	color: var(--color-yellow, #fc6);
+}
+
+.logs-disconnected {
+	padding: calc(var(--scale, 1) * 2rem);
+	text-align: center;
+	color: var(--color-text, white);
+}
+
+.logs-list {
+	flex: 1;
+	overflow-y: auto;
+	font-family: monospace;
+	padding: calc(var(--scale, 1) * 0.5rem);
+}
+
+.log-entry {
+	padding: calc(var(--scale, 1) * 0.15rem) calc(var(--scale, 1) * 0.25rem);
+	white-space: pre-wrap;
+	word-break: break-word;
+	color: var(--color-text, white);
+}
+
+.log-tag-error {
+	color: var(--color-red2, #f66);
+}
+
+.log-tag-info {
+	color: var(--color-green, #6c6);
+}
+
+.log-tag-warning {
+	color: var(--color-yellow, #fc6);
+}
+
+.log-tag-debug {
+	opacity: 0.7;
+}
+
+.log-prefix {
+	opacity: 0.85;
+}
+
+.filter-drawer {
+	padding: calc(var(--scale, 1) * 1rem);
+	display: flex;
+	flex-direction: column;
+	gap: calc(var(--scale, 1) * 1rem);
+	color: var(--color-text, white);
+}
+
+.filter-heading {
+	margin: 0;
+	font-size: calc(var(--scale, 1) * 1.5rem);
+}
+
+.filter-field {
+	display: flex;
+	flex-direction: column;
+	gap: calc(var(--scale, 1) * 0.5rem);
+	border: none;
+	padding: 0;
+	margin: 0;
+}
+
+.filter-label {
+	font-size: calc(var(--scale, 1) * 1.1rem);
+	opacity: 0.8;
+}
+
+.filter-select {
+	background: var(--color2);
+	color: var(--color-text, white);
+	border: 1px solid var(--color3, #444);
+	border-radius: var(--radius-lg, 4px);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	font-size: calc(var(--scale, 1) * 1rem);
+}
+
+.filter-check {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--scale, 1) * 0.5rem);
+	cursor: pointer;
+}
+
+.filter-check input {
+	width: calc(var(--scale, 1) * 1.25rem);
+	height: calc(var(--scale, 1) * 1.25rem);
+	accent-color: var(--color2);
+}
+
+.filter-clear {
+	background: var(--color2);
+	color: var(--color-text, white);
+	border: none;
+	border-radius: var(--radius-lg, 4px);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	cursor: pointer;
+}
+
+.filter-clear:hover {
+	background: var(--color3);
+}
+
+/* Legacy global style.css forces span{display:block} lane-wide — log
+   entries are inline text runs, restore inline layout. */
+.log-entry span {
+	display: inline;
+}
+
+.logs-title {
+	font-size: calc(var(--scale, 1) * 1.1rem);
+	font-weight: bold;
+	padding: 0 calc(var(--scale, 1) * 0.5rem);
+}
+
+.logs-filter-label {
+	color: var(--color-text, white);
+	margin-left: calc(var(--scale, 1) * 0.25rem);
+}
+
+.logs-filter-btn {
+	gap: calc(var(--scale, 1) * 0.25rem);
+	padding: 0 calc(var(--scale, 1) * 0.5rem);
+}
+
+/* Hit targets ≥44px only where V376 requires: narrow viewport ∨ coarse pointer. */
+@media (width < 48em) {
+	.logs-filter-control button,
+	button.logs-status-indicator.sustained,
+	.filter-select,
+	.filter-check,
+	.filter-clear {
+		min-height: 44px;
+	}
+	.logs-filter-icon-segment,
+	button.logs-status-indicator.sustained {
+		min-width: 44px;
+	}
+}
+
+.chrome-coarse .logs-filter-control button,
+.chrome-coarse button.logs-status-indicator.sustained,
+.chrome-coarse .filter-select,
+.chrome-coarse .filter-check,
+.chrome-coarse .filter-clear {
+	min-height: 44px;
+}
+
+.chrome-coarse .logs-filter-icon-segment,
+.chrome-coarse button.logs-status-indicator.sustained {
+	min-width: 44px;
+}

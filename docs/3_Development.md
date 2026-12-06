@@ -112,8 +112,18 @@ sections through the typed `registerMonitorSection` API in
 `web/src/lib/pluginapi.ts` (in-repo examples: `web/src/plugins/`).
 Out-of-tree plugins relying on the splice ABI must port.
 
+Chrome (sidebar/topbar/options menu) is a svelte app mounted on every page
+from `assets/dist/chrome.js` — the server templates render only `#content`
+and the ui-data bootstrap; the chrome shell adopts the content subtree at
+boot. Vanilla pages (live, recordings) register their options-menu items
+through the `window.chromeOptions` bridge in
+`web/assets/scripts/components/optionsMenu.js`; plugins contribute ui_data
+keys through the `Plugin::ui_data` trait method (collisions with templater
+builtin keys fail closed at boot).
+
 `make run`/`build`/`ci` run the vite build before cargo automatically and
-fail closed if `web/assets/dist/settings.js` is missing afterwards. The
+fail closed if `web/assets/dist/settings.js`, `web/assets/dist/chrome.js`,
+or `web/assets/dist/logs.js` is missing afterwards. The
 local toolbox flow (`cargo build` bypassing make) does not — run
 `npm run build` standalone in that loop. rust-embed embeds assets at
 compile time via `include_bytes!` and only dep-tracks files that existed

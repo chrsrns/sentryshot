@@ -2,9 +2,8 @@
 
 // @ts-check
 
-import { sortByName, htmlToElem, escapeHtml } from "../libs/common.js";
+import { htmlToElem } from "../libs/common.js";
 import { newTimeNow } from "../libs/time.js";
-import { newModalSelect } from "../components/modal.js";
 
 /**
  * @typedef {import("../libs/time.js").Time} Time
@@ -17,21 +16,6 @@ import { newModalSelect } from "../components/modal.js";
  * @property {() => void} init
  */
 
-/** @param {Element[]} buttons */
-function newOptionsMenu(buttons) {
-	/** @type {HTMLButtonElement} */
-	// @ts-ignore
-	const $optionsBtn = document.getElementById("topbar-options-btn");
-	$optionsBtn.style.visibility = "visible";
-
-	return {
-		elems: buttons,
-		/** @param {() => void} cb */
-		onMenuBtnclick(cb) {
-			document.getElementById("options-btn").addEventListener("click", cb);
-		},
-	};
-}
 
 /**
  * @param {() => void} onClick
@@ -86,139 +70,45 @@ function newOptionsMenuBtn(onClick, icon) {
  * @typedef {Object.<string, Monitor>} Monitors
  */
 
-const newOptionsBtn = {
-	/** @param {GridSizeContent} content */
-	gridSize(content) {
-		const getGridSize = () => {
-			const saved = localStorage.getItem("gridsize");
-			if (saved) {
-				return Number(saved);
-			}
-			return Number(
-				getComputedStyle(document.documentElement)
-					.getPropertyValue("--gridsize")
-					.trim(),
-			);
-		};
-		/** @param {number} size */
-		const setGridSize = (size) => {
-			localStorage.setItem("gridsize", String(size));
-			document.documentElement.style.setProperty("--gridsize", String(size));
-		};
-
-		const $plus = newOptionsMenuBtn(() => {
+/**
+ * Grid-size ops — single behavior source shared by the legacy buttons and
+ * the chrome adapter registration. Plus means fewer larger tiles.
+ *
+ * @param {GridSizeContent} content
+ */
+function newGridSizeOps(content) {
+	const getGridSize = () => {
+		const saved = localStorage.getItem("gridsize");
+		if (saved) {
+			return Number(saved);
+		}
+		return Number(
+			getComputedStyle(document.documentElement)
+				.getPropertyValue("--gridsize")
+				.trim(),
+		);
+	};
+	/** @param {number} size */
+	const setGridSize = (size) => {
+		localStorage.setItem("gridsize", String(size));
+		document.documentElement.style.setProperty("--gridsize", String(size));
+	};
+	setGridSize(getGridSize());
+	return {
+		larger() {
 			if (getGridSize() !== 1) {
 				setGridSize(getGridSize() - 1);
 				content.reset();
 			}
-		}, "assets/icons/feather/plus.svg");
-
-		const $minus = newOptionsMenuBtn(() => {
+		},
+		smaller() {
 			setGridSize(getGridSize() + 1);
 			content.reset();
-		}, "assets/icons/feather/minus.svg");
-
-		setGridSize(getGridSize());
-
-		return [$plus, $minus];
-	},
-	/**
-	 * @param {string} timeZone
-	 * @param {DatePickerContent} content
-	 * @param {boolean} weekStartSunday
-	 * @param {Time=} minTime,
-	 */
-	date(timeZone, content, weekStartSunday, minTime) {
-		const datePicker = newDatePicker(timeZone, content, weekStartSunday, minTime);
-		const icon = "assets/icons/feather/calendar.svg";
-		const popup = newOptionsPopup(icon, datePicker.elems);
-
-		return {
-			elems: popup.elems,
-			testing: datePicker.testing,
-			testingBtn: popup.testingBtn,
-		};
-	},
-
-	/**
-	 * @param {Monitors} monitors
-	 * @param {SelectMonitorContent} content
-	 * @param {boolean} remember
-	 * @returns {HTMLButtonElement}
-	 */
-	monitor(monitors, content, remember = false) {
-		return newSelectMonitor(monitors, content, remember);
-	},
-
-	/**
-	 * @param {MonitorGroups} monitorGroups
-	 * @param {SelectMonitorContent} content
-	 */
-	monitorGroup(monitorGroups, content) {
-		/** @type {Options} */
-		const options = {};
-		for (const group of Object.values(monitorGroups)) {
-			options[group.id] = { id: group.id, label: group.name };
-		}
-		/** @param {string} selected */
-		const onSelect = (selected) => {
-			content.setMonitors(monitorGroups[selected].monitors);
-			content.reset();
-		};
-		const $selectOne = newSelectOne(options, onSelect, "group");
-
-		const icon = "assets/icons/feather/group.svg";
-		const popup = newOptionsPopup(icon, [$selectOne]);
-
-		return {
-			elems: popup.elems,
-			testingBtn: popup.testingBtn,
-		};
-	},
-};
-
-/**
- * @typedef {Object} Popup
- * @property {Element[]} elems
- * @property {() => void} toggle
- * @property {Element} $popup
- * @property {HTMLButtonElement} testingBtn
- *
- */
-
-/**
- * @param {string} icon
- * @param {Element[]} content
- * @return {Popup}
- */
-function newOptionsPopup(icon, content) {
-	const toggle = () => {
-		$popup.classList.toggle("options-popup-open");
-	};
-	const $btn = newOptionsMenuBtn(toggle, icon);
-	const $popup = htmlToElem(
-		/* HTML */ `
-			<div
-				class="options-popup absolute flex-col m-auto bg-color2"
-				style="display: none; max-height: 100dvh;"
-			></div>
-		`,
-		[
-			htmlToElem(
-				//
-				`<div style="overflow-y: auto;"></div>`,
-				content,
-			),
-		],
-	);
-
-	return {
-		elems: [$btn, $popup],
-		toggle,
-		$popup,
-		testingBtn: $btn,
+		},
 	};
 }
+
+
 
 const months = [
 	"January",
@@ -646,67 +536,7 @@ function newDatePicker(timeZone, content, weekStartSunday, minTime) {
 
 /** @typedef {import("./modal.js").NewModalSelectFunc} NewModalSelectFunc */
 
-/**
- * @param {Monitors} monitors
- * @param {SelectMonitorContent} content
- * @param {boolean} remember
- * @param {NewModalSelectFunc} newModalSelect2
- * @returns {HTMLButtonElement}
- */
-function newSelectMonitor(monitors, content, remember, newModalSelect2 = newModalSelect) {
-	/** @type {string[]} */
-	const monitorNames = [];
-	/** @type {Object.<string, string>} */
-	const monitorNameToID = {};
-	/** @type {Object.<string, string>} */
-	const monitorIDToName = {};
-	for (const { id, name } of sortByName(monitors)) {
-		monitorNames.push(name);
-		monitorNameToID[name] = id;
-		monitorIDToName[id] = name;
-	}
 
-	const alias = "selected-monitor";
-
-	/** @param {string} selected */
-	const onSelect = (selected) => {
-		const monitorID = monitorNameToID[selected];
-		if (remember) {
-			localStorage.setItem(alias, monitorID);
-		}
-
-		content.setMonitors([monitorID]);
-		content.reset();
-	};
-
-	const modal = newModalSelect2("Monitor", monitorNames, onSelect, document.body);
-
-	const elem = newOptionsMenuBtn(modal.open, "assets/icons/feather/video.svg");
-
-	const saved = localStorage.getItem(alias);
-	if (remember && monitorIDToName[saved]) {
-		content.setMonitors([saved]);
-		modal.set(monitorIDToName[saved]);
-	}
-
-	return elem;
-}
-
-/**
- * @template {{ label: string }} T
- * @param {{[x: string]: T}} input
- * @return {T[]}
- */
-function sortByLabel(input) {
-	const ret = Object.values(input);
-	ret.sort((a, b) => {
-		if (a["label"] > b["label"]) {
-			return 1;
-		}
-		return -1;
-	});
-	return ret;
-}
 
 /**
  * @typedef IDAndLabel
@@ -716,62 +546,6 @@ function sortByLabel(input) {
 
 /** @typedef {{[id: string]: IDAndLabel}} Options */
 
-/**
- * @param {Options} options
- * @param {(selected: string) => void} onSelect
- * @param {string} alias
- */
-function newSelectOne(options, onSelect, alias) {
-	let optionsHTML = "";
-	for (const option of sortByLabel(options)) {
-		optionsHTML += /* HTML */ `
-			<span
-				class="js-select-one-item px-2 text-1.5 bg-color2 hover:bg-color3"
-				style="display: block ruby; border-top-width: 2px;"
-				data="${escapeHtml(option.id)}"
-				>${escapeHtml(option.label)}</span
-			>
-		`;
-	}
-
-	const elem = htmlToElem(/* HTML */ `
-		<div class="js-select-one flex flex-col text-center text-color">
-			<span class="px-2 text-2">Groups</span>
-			${optionsHTML}
-		</div>
-	`);
-
-	elem.addEventListener("click", (e) => {
-		const target = e.target;
-		if (target instanceof HTMLElement) {
-			if (!target.classList.contains("js-select-one-item")) {
-				return;
-			}
-
-			// Clear selection.
-			const fields = elem.querySelectorAll(".js-select-one-item");
-			for (const field of fields) {
-				field.classList.remove("select-one-item-selected");
-			}
-
-			target.classList.add("select-one-item-selected");
-
-			const selected = target.attributes["data"].value;
-			onSelect(selected);
-
-			localStorage.setItem(alias, selected);
-		}
-	});
-
-	const saved = localStorage.getItem(alias);
-	if (options[saved] !== undefined) {
-		elem.querySelector(`.js-select-one-item[data="${saved}"]`).classList.add(
-			"select-one-item-selected",
-		);
-	}
-
-	return elem;
-}
 
 /**
  * @param {number} n
@@ -781,11 +555,133 @@ function pad(n) {
 	return n < 10 ? `0${n}` : String(n);
 }
 
+// ==== chrome options bridge adapter ====
+//
+// The adapter module owns the bridge object — created at import time so
+// registrations never throw even when the chrome bundle is absent or not
+// yet mounted (silent degrade: items sit in the queue harmlessly). The
+// chrome drains the queue on mount and rewires register/update to write
+// through live.
+
+/**
+ * @typedef {Object} ChromeOptionsItem
+ * @property {string} page
+ * @property {string} id
+ * @property {"action"|"select"|"popover"} kind
+ * @property {string} icon
+ * @property {string} label
+ * @property {string=} state
+ * @property {() => void=} onAction
+ * @property {{value: string, label: string}[]=} options
+ * @property {(value: string) => void=} onSelect
+ * @property {HTMLElement=} panel
+ */
+
+function ensureChromeBridge() {
+	if (!window.chromeOptions) {
+		/** @type {ChromeOptionsItem[]} */
+		const queue = [];
+		window.chromeOptions = {
+			queue,
+			registered: false,
+			/** @param {ChromeOptionsItem} item */
+			register(item) {
+				queue.push(item);
+			},
+			/**
+			 * @param {string} id
+			 * @param {Partial<ChromeOptionsItem>} patch
+			 */
+			update(id, patch) {
+				for (const it of queue) {
+					if (it.id === id) Object.assign(it, patch);
+				}
+			},
+		};
+	}
+	return window.chromeOptions;
+}
+ensureChromeBridge();
+
+/**
+ * Register a typed item with the svelte chrome options menu. Pre-mount
+ * items queue; post-drain they write through live.
+ *
+ * @param {ChromeOptionsItem} item
+ */
+function chromeRegister(item) {
+	ensureChromeBridge().register(item);
+}
+
+/**
+ * @param {string} id
+ * @param {Partial<ChromeOptionsItem>} patch
+ */
+function chromeUpdate(id, patch) {
+	ensureChromeBridge().update(id, patch);
+}
+
+/**
+ * Grid-size pair as chrome items.
+ *
+ * @param {string} page
+ * @param {GridSizeContent} content
+ */
+function chromeRegisterGridSize(page, content) {
+	const ops = newGridSizeOps(content);
+	chromeRegister({
+		page,
+		id: "grid-larger",
+		kind: "action",
+		icon: "plus",
+		label: "Larger tiles",
+		onAction: ops.larger,
+	});
+	chromeRegister({
+		page,
+		id: "grid-smaller",
+		kind: "action",
+		icon: "minus",
+		label: "Smaller tiles",
+		onAction: ops.smaller,
+	});
+}
+
+/**
+ * Group picker as a chrome select item. Writes the same `group` alias the
+ * legacy picker persists.
+ *
+ * @param {string} page
+ * @param {MonitorGroups} monitorGroups
+ * @param {SelectMonitorContent} content
+ */
+function chromeRegisterGroups(page, monitorGroups, content) {
+	const options = Object.values(monitorGroups)
+		.sort((a, b) => (a.name > b.name ? 1 : -1))
+		.map((g) => ({ value: g.id, label: g.name }));
+	chromeRegister({
+		page,
+		id: "group-picker",
+		kind: "select",
+		icon: "group",
+		label: "Group",
+		options,
+		/** @param {string} selected */
+		onSelect(selected) {
+			localStorage.setItem("group", selected);
+			chromeUpdate("group-picker", { state: selected });
+			content.setMonitors(monitorGroups[selected].monitors);
+			content.reset();
+		},
+	});
+}
+
 export {
-	newOptionsMenu,
-	newOptionsBtn,
 	newOptionsMenuBtn,
-	newSelectOne,
-	newSelectMonitor,
 	newDatePicker,
+	ensureChromeBridge,
+	chromeRegister,
+	chromeUpdate,
+	chromeRegisterGridSize,
+	chromeRegisterGroups,
 };

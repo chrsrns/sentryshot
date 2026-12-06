@@ -9,14 +9,16 @@ import {
 	removeEmptyValues,
 	relativePathname,
 	htmlToElem,
+	sortByName,
 } from "./libs/common.js";
 import { NS_MILLISECOND, newTime } from "./libs/time.js";
 import { newPlayer } from "./components/player.js";
 import {
-	newOptionsMenu,
-	newOptionsBtn,
-	newOptionsMenuBtn,
 	newDatePicker,
+	chromeRegister,
+	chromeUpdate,
+	chromeRegisterGridSize,
+	chromeRegisterGroups,
 } from "./components/optionsMenu.js";
 import { newModal } from "./components/modal.js";
 import { newMultiPlay, computeWindowEnd } from "./multiplay.js";
@@ -516,21 +518,49 @@ function init(uiData) {
 		}
 	};
 
-	/** @type {Element[]} */
-	let buttons = [
-		newOptionsMenuBtn(mpToggle, "assets/icons/feather/film.svg"),
-		...newOptionsBtn.gridSize(viewer),
-		...newOptionsBtn.date(uiData.tz, viewer, uiData.flags.weekStartSunday, minTime)
-			.elems,
-		newOptionsBtn.monitor(uiData.monitorsInfo, viewer),
-	];
-	// Add the group picker if there are any groups.
+	chromeRegister({
+		page: "recordings",
+		id: "multiplay",
+		kind: "action",
+		icon: "film",
+		label: "Multiplay",
+		onAction: mpToggle,
+	});
+	chromeRegisterGridSize("recordings", viewer);
+	const chromeDatePicker = newDatePicker(
+		uiData.tz,
+		viewer,
+		uiData.flags.weekStartSunday,
+		minTime,
+	);
+	chromeRegister({
+		page: "recordings",
+		id: "date-picker",
+		kind: "popover",
+		icon: "calendar",
+		label: "Date",
+		panel: chromeDatePicker.elems[0],
+	});
+	const monitorOptions = sortByName(uiData.monitorsInfo).map((m) => ({
+		value: m.id,
+		label: m.name,
+	}));
+	chromeRegister({
+		page: "recordings",
+		id: "monitor-picker",
+		kind: "select",
+		icon: "video",
+		label: "Monitor",
+		options: monitorOptions,
+		onSelect(selected) {
+			viewer.setMonitors([selected]);
+			viewer.reset();
+			chromeUpdate("monitor-picker", { state: selected });
+		},
+	});
 	if (Object.keys(uiData.monitorGroups).length > 0) {
-		const group = newOptionsBtn.monitorGroup(uiData.monitorGroups, viewer);
-		buttons = [...buttons, ...group.elems];
+		chromeRegisterGroups("recordings", uiData.monitorGroups, viewer);
 	}
-	const optionsMenu = newOptionsMenu(buttons);
-	document.getElementById("options-menu").replaceChildren(...optionsMenu.elems);
 
 	viewer.reset();
 

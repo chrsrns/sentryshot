@@ -277,9 +277,6 @@ progress[value]::-moz-progress-bar {
 
 	--scale: 1;
 	--spacing: 4px;
-	--sidebar-width: calc(var(--scale) * 18rem);
-	--topbar-height: calc(var(--scale) * 4rem);
-	--size-minus-topbar: calc(100% - var(--topbar-height));
 	--options-menu-btn-width: calc(var(--scale) * 3rem);
 	--gridsize: 1;
 	--color-text: hsl(215deg 40% 90%);
@@ -576,37 +573,6 @@ img {
 /* Mobile portrait mode */
 
 /* sidebar */
-#topbar {
-	z-index: 1;
-	width: 100%;
-}
-
-#options-btn {
-	right: 0;
-	z-index: 2;
-}
-
-#options-btn:hover ~ * #topbar-options-btn {
-	background: var(--color2);
-}
-
-#options-menu {
-	right: 0;
-	visibility: hidden;
-	top: var(--topbar-height);
-}
-
-#options-checkbox:checked ~ #options-menu {
-	visibility: visible;
-}
-
-.options-popup {
-	right: var(--options-menu-btn-width);
-}
-
-.options-popup-open {
-	display: flex !important;
-}
 
 /* Date picker. */
 .date-picker-day-btn {
@@ -641,46 +607,7 @@ img {
 
 /* Sidebar. */
 
-#sidebar {
-	position: absolute;
-	width: var(--sidebar-width);
-	transform: translateX(-100%);
-	transition: transform 400ms;
-}
-
-#sidebar-btn {
-	width: var(--topbar-height);
-}
-
-#sidebar-closer {
-	display: none;
-	width: 100vw;
-}
-
-#sidebar-checkbox:checked ~ #sidebar {
-	transform: none;
-}
-
-#sidebar-checkbox:checked ~ #sidebar-closer {
-	display: block;
-}
-
-#sidebar-checkbox:checked ~ #sidebar-btn {
-	width: var(--sidebar-width);
-}
-
-#sidebar-btn:hover ~ * #topbar-btn {
-	background: var(--color2);
-}
-
-#sidebar-btn:hover ~ * #nav-btn {
-	background: var(--color2);
-}
-
 /* Content */
-#content {
-	padding-top: var(--topbar-height);
-}
 
 .grid-fullscreen {
 	display: flex;
@@ -741,21 +668,9 @@ img {
 */
 
 /* buttons */
-.checkbox-box {
-	background: var(--color1);
-}
 
-.checkbox-check {
-	visibility: hidden;
-}
 
-.checkbox-checkbox:checked ~ .checkbox-box {
-	background: var(--color2);
-}
 
-.checkbox-checkbox:checked ~ .checkbox-check {
-	visibility: visible;
-}
 
 /* Player */
 .player-overlay {
@@ -901,54 +816,14 @@ img {
 		--gridsize: 2;
 	}
 
-	#current-page {
-		display: none;
-	}
-
-	#topbar {
-		flex-direction: column;
-		width: auto;
-		height: 100%;
-	}
-
-	#options-btn {
-		bottom: 0;
-		right: auto;
-	}
-
-	#topbar-options-btn {
-		margin-top: auto;
-	}
-
-	#options-menu {
-		right: auto;
-		bottom: var(--topbar-height);
-		left: 0;
-	}
-
-	.options-popup {
-		top: calc(-1 * var(--topbar-height));
-		right: auto;
-		left: var(--topbar-height);
-		width: auto;
-	}
-
 	.date-picker {
 		height: 100dvh;
-	}
-
-	#logout {
-		display: none;
 	}
 
 	#statusbar {
 		display: none;
 	}
 
-	#content {
-		padding-top: 0;
-		padding-left: var(--topbar-height);
-	}
 }
 
 /* Tablet/Dektop. */
@@ -959,103 +834,16 @@ img {
 		--gridsize: 3;
 	}
 
-	#topbar {
-		z-index: 6;
-		flex-direction: row;
-		width: var(--sidebar-width);
-		height: auto;
-		transition: width 400ms;
-	}
-
-	#topbar-options-btn {
-		margin-left: auto;
-	}
-
-	#current-page {
-		display: none;
-	}
-
-	#options-btn {
-		right: auto;
-		bottom: auto;
-		left: calc(var(--sidebar-width) - var(--topbar-height));
-		z-index: 7;
-	}
-
-	#options-menu {
-		inset: auto auto auto var(--sidebar-width);
-		transition: left 400ms;
-	}
-
-	.options-popup {
-		top: 0;
-		right: auto;
-		left: var(--options-menu-btn-width);
-		width: auto;
-	}
-
 	.date-picker {
 		height: auto;
-	}
-
-	#sidebar {
-		position: relative;
-		width: var(--sidebar-width);
-		transform: none;
-		transition: width 400ms;
-	}
-
-	#content {
-		padding-top: 0;
-		padding-left: var(--sidebar-width);
-		transition: padding-left 400ms;
-	}
-
-	#sidebar-checkbox:checked ~ #options-menu {
-		left: calc(var(--topbar-height) * 2);
-	}
-
-	#sidebar-checkbox:checked ~ #options-btn {
-		left: var(--topbar-height);
-	}
-
-	#sidebar-checkbox:checked ~ #sidebar {
-		width: 0 !important;
-	}
-
-	#sidebar-checkbox:checked ~ #sidebar-btn {
-		width: var(--topbar-height);
-	}
-
-	#sidebar-checkbox:checked ~ #content {
-		padding-left: 0;
-		transition: padding-left 400ms;
-	}
-
-	#sidebar-checkbox:checked ~ #topbar {
-		width: calc(var(--topbar-height) * 2);
-		opacity: 0.5;
-	}
-
-	#sidebar-checkbox:checked ~ #sidebar-closer {
-		width: 0;
 	}
 
 	.form {
 		width: auto;
 	}
 
-	#nav-btn {
-		margin-bottom: calc(var(--spacing) * 2);
-		visibility: hidden;
-	}
-
 	#statusbar {
 		display: block;
-	}
-
-	#logout {
-		display: flex;
 	}
 
 	.modal {

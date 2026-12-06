@@ -16,7 +16,7 @@ use headers::authorization::{Basic, Credentials};
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use plugin::{
     Application, Plugin, PreLoadPlugin,
-    types::{NewAuthError, NewAuthFn, Router, Templates},
+    types::{NewAuthError, NewAuthFn, Router},
 };
 use rand::{Rng, distr::Alphanumeric};
 use sha2::{Digest, Sha256};
@@ -63,8 +63,8 @@ struct AuthBasicPlugin {
 
 #[async_trait]
 impl plugin::Plugin for AuthBasicPlugin {
-    fn edit_templates(&self, templates: &mut Templates) {
-        edit_templates(templates);
+    fn ui_data(&self) -> Vec<(String, serde_json::Value)> {
+        vec![("logout".to_owned(), serde_json::Value::Bool(true))]
     }
 
     fn route(&self, router: Router) -> Router {
@@ -427,28 +427,6 @@ fn gen_token() -> String {
         .take(32)
         .map(char::from)
         .collect()
-}
-
-fn edit_templates(tmpls: &mut Templates) {
-    let sidebar = tmpls.get_mut("sidebar").expect("sidebar template to exist");
-
-    let target = "<!-- NAVBAR_BOTTOM -->";
-
-    let logout_button = "
-<div
-    class=\"flex justify-center items-center\"
-    style=\"width: var(--sidebar-width); margin-top: auto; margin-bottom: calc(var(--spacing) * 4);\"
->
-	<button
-        class=\"mt-2 px-2 rounded-lg text-2 text-color bg-color2 hover:bg-color3\"
-        style=\"border-width: 2px; border-color: var(--color0);\"
-        onclick='if (confirm(\"logout?\")) { window.location.href = \"logout\"; }'
-    >
-		Logout
-	</button>
-</div>";
-
-    *sidebar = sidebar.replace(target, &(logout_button.to_owned() + target));
 }
 
 #[allow(clippy::unwrap_used)]

@@ -896,6 +896,9 @@ describe("recordings multiplay mode", () => {
 	};
 
 	const setupDom = () => {
+		// Bridge queue persists on window across tests — reset so registrations
+		// resolve to this test's own init closures.
+		delete window.chromeOptions;
 		document.body.innerHTML = /* HTML */ `
 			<button id="topbar-options-btn"></button>
 			<div id="options-menu"></div>
@@ -907,13 +910,14 @@ describe("recordings multiplay mode", () => {
 
 	const hashWindow = "#monitors=a&mp-start=1577839800000000000&mp-span=3600000000000";
 
-	/** @returns {HTMLButtonElement} */
-	const filmBtn = () => {
-		// @ts-ignore
-		return document.querySelector(
-			'#options-menu img[src="assets/icons/feather/film.svg"]',
-		).parentElement;
-	};
+	// Post-cutover the film button is a typed chrome row — toggle via the
+	// bridge registration, the same path the svelte click takes.
+	const filmBtn = () => ({
+		click() {
+			const item = window.chromeOptions.queue.find((i) => i.id === "multiplay");
+			item.onAction();
+		},
+	});
 
 	test("restores session from hash params and hides the grid", async () => {
 		setupDom();

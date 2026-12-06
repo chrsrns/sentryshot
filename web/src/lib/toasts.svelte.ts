@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 // Toast notifications — save pipeline and error surfaces post here.
+// Each lane bundle embeds its own copy of this module (vite inlines
+// dynamic imports per lane), so module state cannot be the bus: writers
+// in the settings/logs bundles would push into store copies the chrome
+// bundle's <Toasts/> never reads. The bus is a window CustomEvent —
+// cross-bundle by construction.
 
 export interface Toast {
 	id: number;
@@ -8,17 +13,8 @@ export interface Toast {
 	text: string;
 }
 
-let nextId = 0;
+export const TOAST_EVENT = "lane-toast";
 
-export const toastStore = $state<{ toasts: Toast[] }>({ toasts: [] });
-
-export function pushToast(kind: Toast["kind"], text: string): number {
-	const id = nextId++;
-	toastStore.toasts.push({ id, kind, text });
-	return id;
-}
-
-export function dismissToast(id: number): void {
-	const i = toastStore.toasts.findIndex((t) => t.id === id);
-	if (i >= 0) toastStore.toasts.splice(i, 1);
+export function pushToast(kind: Toast["kind"], text: string): void {
+	window.dispatchEvent(new CustomEvent(TOAST_EVENT, { detail: { kind, text } }));
 }

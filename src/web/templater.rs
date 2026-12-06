@@ -13,6 +13,7 @@ pub struct Templater<'a> {
     monitor_groups: ArcMonitorGroups,
     recdb: Arc<RecDb>,
     plugin_names: Vec<String>,
+    plugin_ui_data: HashMap<String, Value>,
     time_zone: String,
     flags: Flags,
 
@@ -28,6 +29,7 @@ impl<'a> Templater<'a> {
         recdb: Arc<RecDb>,
         templates: HashMap<&'a str, String>,
         plugin_names: Vec<String>,
+        plugin_ui_data: HashMap<String, Value>,
         time_zone: String,
         flags: Flags,
     ) -> Self {
@@ -42,6 +44,7 @@ impl<'a> Templater<'a> {
             monitor_groups,
             recdb,
             plugin_names,
+            plugin_ui_data,
             time_zone,
             flags,
             engine,
@@ -114,6 +117,13 @@ impl<'a> Templater<'a> {
         }
 
         // ui_data plugin hook.
+
+        // Plugin contributions insert unconditionally for every page and
+        // admin state — keys were validated against the builtin set at
+        // collection time, so shadowing here is impossible.
+        for (key, value) in &self.plugin_ui_data {
+            ui_data.insert(key.clone(), value.clone());
+        }
 
         let ui_data_json =
             escape_ui_data_json(&serde_json::to_string(&ui_data).expect("serialization to never fail"));

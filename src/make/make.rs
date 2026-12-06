@@ -276,6 +276,12 @@ fn vite_build(sh: &Shell) {
     if !Path::new("web/assets/dist/settings.js").exists() {
         panic!("web/assets/dist/settings.js missing after vite build");
     }
+    if !Path::new("web/assets/dist/chrome.js").exists() {
+        panic!("web/assets/dist/chrome.js missing after vite build");
+    }
+    if !Path::new("web/assets/dist/logs.js").exists() {
+        panic!("web/assets/dist/logs.js missing after vite build");
+    }
 }
 
 fn test_svelte(sh: &Shell) {
