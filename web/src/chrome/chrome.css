@@ -151,6 +151,11 @@
 	transition: transform 400ms;
 }
 
+.drawer-right {
+	left: auto;
+	right: 0;
+}
+
 .drawer[hidden] {
 	display: none;
 }

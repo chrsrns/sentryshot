@@ -4,8 +4,6 @@
 
 import { sortByName } from "./libs/common.js";
 import {
-	newOptionsMenu,
-	newOptionsBtn,
 	newOptionsMenuBtn,
 	chromeRegister,
 	chromeUpdate,
@@ -207,22 +205,6 @@ function init(uiData) {
 
 	const resolutionBtn = resBtn(viewer);
 	const resBtnSharedOps = resolutionBtn.resOps;
-	/** @type {Element[]} */
-	let buttons = [...newOptionsBtn.gridSize(viewer), resolutionBtn];
-	// Add the group picker if there are any groups.
-	if (Object.keys(uiData.monitorGroups).length > 0) {
-		const group = newOptionsBtn.monitorGroup(uiData.monitorGroups, viewer);
-		buttons = [...buttons, ...group.elems];
-	}
-
-	// Dual-write: legacy rows populate the checkbox chrome while it exists;
-	// typed registrations mirror into the svelte chrome bridge.
-	const optionsMenu = newOptionsMenu(buttons);
-	const $legacyMenu = document.getElementById("options-menu");
-	if ($legacyMenu) {
-		$legacyMenu.replaceChildren(...optionsMenu.elems);
-	}
-
 	chromeRegisterGridSize("live", viewer);
 	const res = resBtnSharedOps;
 	chromeRegister({
@@ -237,19 +219,6 @@ function init(uiData) {
 	if (Object.keys(uiData.monitorGroups).length > 0) {
 		chromeRegisterGroups("live", uiData.monitorGroups, viewer);
 	}
-
-	/** @type {number[]} */
-	const clicks = [];
-	optionsMenu.onMenuBtnclick(() => {
-		const now = Date.now();
-		clicks.push(now);
-		if (clicks.length >= 6) {
-			const timeOfOldestClick = clicks.shift();
-			if (now - timeOfOldestClick < 2000) {
-				viewer.enableDebugging();
-			}
-		}
-	});
 
 	viewer.reset();
 

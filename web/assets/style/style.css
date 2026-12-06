@@ -671,21 +671,9 @@ img {
 */
 
 /* buttons */
-.checkbox-box {
-	background: var(--color1);
-}
 
-.checkbox-check {
-	visibility: hidden;
-}
 
-.checkbox-checkbox:checked ~ .checkbox-box {
-	background: var(--color2);
-}
 
-.checkbox-checkbox:checked ~ .checkbox-check {
-	visibility: visible;
-}
 
 /* Player */
 .player-overlay {

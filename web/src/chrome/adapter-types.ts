@@ -23,6 +23,9 @@ export interface ChromeOptionsBridge {
 	registered: boolean;
 	register(item: ChromeOptionsItem): void;
 	update(id: string, patch: Partial<ChromeOptionsItem>): void;
+	/** Debug-easter-egg channel: vanilla pages register the menu-button
+	    click callback here; the svelte button counts the 6-click burst. */
+	onEgg?: (() => void) | undefined;
 }
 
 declare global {

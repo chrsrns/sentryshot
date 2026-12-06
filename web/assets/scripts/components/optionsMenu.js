@@ -2,9 +2,8 @@
 
 // @ts-check
 
-import { sortByName, htmlToElem, escapeHtml } from "../libs/common.js";
+import { htmlToElem } from "../libs/common.js";
 import { newTimeNow } from "../libs/time.js";
-import { newModalSelect } from "../components/modal.js";
 
 /**
  * @typedef {import("../libs/time.js").Time} Time
@@ -30,6 +29,12 @@ function newOptionsMenu(buttons) {
 		elems: buttons,
 		/** @param {() => void} cb */
 		onMenuBtnclick(cb) {
+			// Post-cutover the svelte options button owns clicks — register
+			// through the bridge so the 6-click burst still reaches us.
+			if (window.chromeOptions) {
+				window.chromeOptions.onEgg = cb;
+				return;
+			}
 			const ob = document.getElementById("options-btn");
 			if (ob) ob.addEventListener("click", cb);
 		},
@@ -153,41 +158,7 @@ const newOptionsBtn = {
 		};
 	},
 
-	/**
-	 * @param {Monitors} monitors
-	 * @param {SelectMonitorContent} content
-	 * @param {boolean} remember
-	 * @returns {HTMLButtonElement}
-	 */
-	monitor(monitors, content, remember = false) {
-		return newSelectMonitor(monitors, content, remember);
-	},
 
-	/**
-	 * @param {MonitorGroups} monitorGroups
-	 * @param {SelectMonitorContent} content
-	 */
-	monitorGroup(monitorGroups, content) {
-		/** @type {Options} */
-		const options = {};
-		for (const group of Object.values(monitorGroups)) {
-			options[group.id] = { id: group.id, label: group.name };
-		}
-		/** @param {string} selected */
-		const onSelect = (selected) => {
-			content.setMonitors(monitorGroups[selected].monitors);
-			content.reset();
-		};
-		const $selectOne = newSelectOne(options, onSelect, "group");
-
-		const icon = "assets/icons/feather/group.svg";
-		const popup = newOptionsPopup(icon, [$selectOne]);
-
-		return {
-			elems: popup.elems,
-			testingBtn: popup.testingBtn,
-		};
-	},
 };
 
 /**
@@ -659,67 +630,7 @@ function newDatePicker(timeZone, content, weekStartSunday, minTime) {
 
 /** @typedef {import("./modal.js").NewModalSelectFunc} NewModalSelectFunc */
 
-/**
- * @param {Monitors} monitors
- * @param {SelectMonitorContent} content
- * @param {boolean} remember
- * @param {NewModalSelectFunc} newModalSelect2
- * @returns {HTMLButtonElement}
- */
-function newSelectMonitor(monitors, content, remember, newModalSelect2 = newModalSelect) {
-	/** @type {string[]} */
-	const monitorNames = [];
-	/** @type {Object.<string, string>} */
-	const monitorNameToID = {};
-	/** @type {Object.<string, string>} */
-	const monitorIDToName = {};
-	for (const { id, name } of sortByName(monitors)) {
-		monitorNames.push(name);
-		monitorNameToID[name] = id;
-		monitorIDToName[id] = name;
-	}
 
-	const alias = "selected-monitor";
-
-	/** @param {string} selected */
-	const onSelect = (selected) => {
-		const monitorID = monitorNameToID[selected];
-		if (remember) {
-			localStorage.setItem(alias, monitorID);
-		}
-
-		content.setMonitors([monitorID]);
-		content.reset();
-	};
-
-	const modal = newModalSelect2("Monitor", monitorNames, onSelect, document.body);
-
-	const elem = newOptionsMenuBtn(modal.open, "assets/icons/feather/video.svg");
-
-	const saved = localStorage.getItem(alias);
-	if (remember && monitorIDToName[saved]) {
-		content.setMonitors([saved]);
-		modal.set(monitorIDToName[saved]);
-	}
-
-	return elem;
-}
-
-/**
- * @template {{ label: string }} T
- * @param {{[x: string]: T}} input
- * @return {T[]}
- */
-function sortByLabel(input) {
-	const ret = Object.values(input);
-	ret.sort((a, b) => {
-		if (a["label"] > b["label"]) {
-			return 1;
-		}
-		return -1;
-	});
-	return ret;
-}
 
 /**
  * @typedef IDAndLabel
@@ -729,62 +640,6 @@ function sortByLabel(input) {
 
 /** @typedef {{[id: string]: IDAndLabel}} Options */
 
-/**
- * @param {Options} options
- * @param {(selected: string) => void} onSelect
- * @param {string} alias
- */
-function newSelectOne(options, onSelect, alias) {
-	let optionsHTML = "";
-	for (const option of sortByLabel(options)) {
-		optionsHTML += /* HTML */ `
-			<span
-				class="js-select-one-item px-2 text-1.5 bg-color2 hover:bg-color3"
-				style="display: block ruby; border-top-width: 2px;"
-				data="${escapeHtml(option.id)}"
-				>${escapeHtml(option.label)}</span
-			>
-		`;
-	}
-
-	const elem = htmlToElem(/* HTML */ `
-		<div class="js-select-one flex flex-col text-center text-color">
-			<span class="px-2 text-2">Groups</span>
-			${optionsHTML}
-		</div>
-	`);
-
-	elem.addEventListener("click", (e) => {
-		const target = e.target;
-		if (target instanceof HTMLElement) {
-			if (!target.classList.contains("js-select-one-item")) {
-				return;
-			}
-
-			// Clear selection.
-			const fields = elem.querySelectorAll(".js-select-one-item");
-			for (const field of fields) {
-				field.classList.remove("select-one-item-selected");
-			}
-
-			target.classList.add("select-one-item-selected");
-
-			const selected = target.attributes["data"].value;
-			onSelect(selected);
-
-			localStorage.setItem(alias, selected);
-		}
-	});
-
-	const saved = localStorage.getItem(alias);
-	if (options[saved] !== undefined) {
-		elem.querySelector(`.js-select-one-item[data="${saved}"]`).classList.add(
-			"select-one-item-selected",
-		);
-	}
-
-	return elem;
-}
 
 /**
  * @param {number} n
@@ -904,7 +759,6 @@ function chromeRegisterGroups(page, monitorGroups, content) {
 		kind: "select",
 		icon: "group",
 		label: "Group",
-		state: localStorage.getItem("group") || undefined,
 		options,
 		/** @param {string} selected */
 		onSelect(selected) {
@@ -920,8 +774,6 @@ export {
 	newOptionsMenu,
 	newOptionsBtn,
 	newOptionsMenuBtn,
-	newSelectOne,
-	newSelectMonitor,
 	newDatePicker,
 	ensureChromeBridge,
 	chromeRegister,

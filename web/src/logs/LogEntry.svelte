@@ -21,4 +21,4 @@
 	});
 </script>
 
-<div class="log-entry log-level-{entry.level}"><span class="log-tag log-tag-{entry.level}">{levelTag(entry.level)}</span> <span class="log-prefix">{rest}</span> <span class="log-message">{entry.message}</span></div>
+<div class="log-entry"><span class="log-tag log-tag-{entry.level}">{levelTag(entry.level)}</span> <span class="log-prefix">{rest}</span> <span class="log-message">{entry.message}</span></div>

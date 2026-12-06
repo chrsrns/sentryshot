@@ -14,9 +14,6 @@ import {
 import { NS_MILLISECOND, newTime } from "./libs/time.js";
 import { newPlayer } from "./components/player.js";
 import {
-	newOptionsMenu,
-	newOptionsBtn,
-	newOptionsMenuBtn,
 	newDatePicker,
 	chromeRegister,
 	chromeRegisterGridSize,
@@ -519,27 +516,6 @@ function init(uiData) {
 			exitMultiplay();
 		}
 	};
-
-	/** @type {Element[]} */
-	let buttons = [
-		newOptionsMenuBtn(mpToggle, "assets/icons/feather/film.svg"),
-		...newOptionsBtn.gridSize(viewer),
-		...newOptionsBtn.date(uiData.tz, viewer, uiData.flags.weekStartSunday, minTime)
-			.elems,
-		newOptionsBtn.monitor(uiData.monitorsInfo, viewer),
-	];
-	// Add the group picker if there are any groups.
-	if (Object.keys(uiData.monitorGroups).length > 0) {
-		const group = newOptionsBtn.monitorGroup(uiData.monitorGroups, viewer);
-		buttons = [...buttons, ...group.elems];
-	}
-	// Dual-write: legacy rows populate the checkbox chrome while it exists;
-	// typed registrations mirror into the svelte chrome bridge.
-	const optionsMenu = newOptionsMenu(buttons);
-	const $legacyMenu = document.getElementById("options-menu");
-	if ($legacyMenu) {
-		$legacyMenu.replaceChildren(...optionsMenu.elems);
-	}
 
 	chromeRegister({
 		page: "recordings",

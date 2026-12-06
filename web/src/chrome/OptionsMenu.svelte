@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <script lang="ts">
+	import { eggCallback } from "./adapter";
+	import { tooltip } from "../lib/tooltip";
 	import { newPopover } from "../lib/popover";
 	import type { OptionsRegistry, OptionsItem } from "./options-registry.svelte";
 
@@ -22,7 +24,16 @@
 		return `assets/icons/feather/${icon}.svg`;
 	}
 
+	const clickTimes: number[] = [];
 	function toggle() {
+		const now = Date.now();
+		clickTimes.push(now);
+		if (clickTimes.length >= 6) {
+			const oldest = clickTimes.shift() as number;
+			if (now - oldest < 2000) {
+				eggCallback?.();
+			}
+		}
 		if (!popover) {
 			popover = newPopover(btn, menu);
 		}
@@ -62,6 +73,7 @@
 		bind:this={btn}
 		class="chrome-options-btn"
 		aria-label="Options"
+		use:tooltip={"Options"}
 		aria-haspopup="menu"
 		onclick={toggle}
 	>

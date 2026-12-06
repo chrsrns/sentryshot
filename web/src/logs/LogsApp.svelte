@@ -6,6 +6,7 @@
 	import { newLogFeed } from "./logfeed";
 	import { newFilterState } from "./filterstate.svelte";
 	import { newFeedStatus } from "./feedstatus.svelte";
+	import { pushToast } from "../lib/toasts.svelte";
 	import LogEntryRow from "./LogEntry.svelte";
 	import FilterDrawer from "./FilterDrawer.svelte";
 
@@ -50,11 +51,23 @@
 		const feed = newLogFeed();
 		feedRef = feed;
 		feed.onEntries(sortInsert);
-		feed.onError((err) => feedStatus.failure({ status: err.status }));
+		const toasted = new Set<string>();
+		feed.onError((err) => {
+			feedStatus.failure({ status: err.status, body: err.body });
+			const key = `${err.status}:${err.body ?? ""}`;
+			if (!toasted.has(key)) {
+				toasted.add(key);
+				pushToast("error", `Log feed error (${err.status || "network"}) — retrying`);
+			}
+		});
 		feed.onSuccess(() => feedStatus.success());
 		filterState.applyNow();
 
-		const onScroll = () => feed.lazyLoad();
+		const onScroll = () => {
+			if (!listEl) return;
+			const nearBottom = listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 200;
+			if (nearBottom) feed.lazyLoad();
+		};
 		listEl?.addEventListener("scroll", onScroll);
 		return () => {
 			listEl?.removeEventListener("scroll", onScroll);
@@ -76,10 +89,13 @@
 		<button class="logs-chip" onclick={() => (drawerOpen = true)}>level: {filterState.chips().level}</button>
 		<button class="logs-chip" onclick={() => (drawerOpen = true)}>monitor: {filterState.chips().monitors}</button>
 		<button class="logs-chip" onclick={() => (drawerOpen = true)}>sources: {filterState.chips().sources}</button>
-		{#if feedStatus.state() === "sustained" || feedStatus.state() === "degraded"}
-			<span class="logs-status-indicator" class:sustained={feedStatus.state() === "sustained"}>
-				{feedStatus.state() === "sustained" ? "Connection trouble" : "Reconnecting…"}
-			</span>
+		{#if feedStatus.state() === "sustained"}
+			<button
+				class="logs-status-indicator sustained"
+				onclick={() => { feedStatus.retry(); filterState.applyNow(); }}
+			>Connection trouble — tap to retry</button>
+		{:else if feedStatus.state() === "degraded"}
+			<span class="logs-status-indicator">Reconnecting…</span>
 		{/if}
 		<button class="logs-filter-btn" aria-label="Open filters" onclick={() => (drawerOpen = true)}>
 			<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" /><span class="logs-filter-label">Filters</span>

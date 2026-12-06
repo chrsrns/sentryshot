@@ -80,7 +80,7 @@ describe("logsapp", () => {
 		mockFetch((url) => url.includes("query") ? [entry(1, "x", "error")] : []);
 		const { container } = render(LogsApp, { uiData: uiData() });
 		await vi.advanceTimersByTimeAsync(100);
-		expect(container.querySelector(".log-level-error")).toBeTruthy();
+		expect(container.querySelector(".log-tag-error")).toBeTruthy();
 	});
 
 	it("escapes markup in messages — renders as text", async () => {

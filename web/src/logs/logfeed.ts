@@ -12,6 +12,17 @@
 import type { LogEntry, LogFilters } from "./types";
 
 const POLL_INTERVAL_MS = 200;
+const BACKOFF_MS = 3000;
+
+function sleep(signal: AbortSignal, ms: number): Promise<void> {
+	return new Promise((resolve) => {
+		const t = setTimeout(resolve, ms);
+		signal.addEventListener("abort", () => {
+			clearTimeout(t);
+			resolve();
+		}, { once: true });
+	});
+}
 const LOADER_PAGE = 20;
 const SPAN_MS = 5000;
 
@@ -67,14 +78,18 @@ export function newLogFeed(): LogFeed {
 				});
 				if (response.status !== 200) {
 					emitError({ kind: "feed", status: response.status, body: await response.text() });
-					return;
+					// Bounded backoff — feed continues polling; death only via
+					// explicit unrecoverable classification surfaced upstream.
+					await sleep(abort.signal, BACKOFF_MS);
+					continue;
 				}
 				logs = await response.json();
 				for (const cb of successCbs) cb();
 			} catch (error) {
 				if (error instanceof DOMException && error.name === "AbortError") return;
 				emitError({ kind: "feed", status: 0, body: String(error) });
-				return;
+				await sleep(abort.signal, BACKOFF_MS);
+				continue;
 			}
 			const fresh = (logs ?? []).filter((e) => {
 				const k = key(e);
@@ -96,9 +111,11 @@ export function newLogFeed(): LogFeed {
 	let loaderExhausted = false;
 	let loaderInFlight = false;
 	let loaderCursor = 0;
+	let loaderRetryAfter = 0;
 
 	async function runLoader(gen: number, filters: LogFilters, seen: Set<string>) {
 		if (loaderExhausted || loaderInFlight || cancelled || gen !== generation) return;
+		if (loaderRetryAfter > Date.now()) return;
 		loaderInFlight = true;
 		try {
 			const response = await fetch(
@@ -108,7 +125,7 @@ export function newLogFeed(): LogFeed {
 			if (cancelled || gen !== generation) return;
 			if (response.status !== 200) {
 				emitError({ kind: "loader", status: response.status, body: await response.text() });
-				loaderExhausted = true;
+				loaderRetryAfter = Date.now() + BACKOFF_MS;
 				return;
 			}
 			const logs: LogEntry[] = await response.json();
@@ -128,7 +145,7 @@ export function newLogFeed(): LogFeed {
 		} catch (error) {
 			if (error instanceof DOMException && error.name === "AbortError") return;
 			emitError({ kind: "loader", status: 0, body: String(error) });
-			loaderExhausted = true;
+			loaderRetryAfter = Date.now() + BACKOFF_MS;
 		} finally {
 			loaderInFlight = false;
 		}
@@ -151,6 +168,7 @@ export function newLogFeed(): LogFeed {
 			currentSeen = new Set();
 			loaderExhausted = false;
 			loaderInFlight = false;
+			loaderRetryAfter = 0;
 			const startTime = (Date.now() - SPAN_MS) * 1000;
 			loaderCursor = startTime;
 			void runFeed(gen, filters, startTime, currentSeen);

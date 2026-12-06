@@ -122,8 +122,8 @@ describe("logfeed", () => {
 		feed.cancel();
 	});
 
-	it("non-200 feed response emits error and stops polling", async () => {
-		mockFetchSequence((url) => {
+	it("non-200 feed response emits error and continues polling after ≥3s backoff", async () => {
+		const calls = mockFetchSequence((url) => {
 			if (url.includes("slow-poll")) return { status: 500, body: "boom" };
 			return { status: 200, body: [] };
 		});
@@ -133,6 +133,34 @@ describe("logfeed", () => {
 		feed.set(filters());
 		await vi.advanceTimersByTimeAsync(500);
 		expect(errors).toBe(1);
+		const pollsDuringBackoff = calls.filter((c) => c.includes("slow-poll")).length;
+		// inside backoff window — no hammering
+		await vi.advanceTimersByTimeAsync(1000);
+		expect(calls.filter((c) => c.includes("slow-poll")).length).toBe(pollsDuringBackoff);
+		// after backoff — feed alive again, error repeats per failure
+		await vi.advanceTimersByTimeAsync(2500);
+		expect(calls.filter((c) => c.includes("slow-poll")).length).toBeGreaterThan(pollsDuringBackoff);
+		expect(errors).toBeGreaterThan(1);
+		feed.cancel();
+	});
+
+	it("recovery: success after failures resumes normal cadence", async () => {
+		let failing = true;
+		mockFetchSequence((url) => {
+			if (url.includes("slow-poll")) return failing ? { status: 500, body: "x" } : { status: 200, body: [] };
+			return { status: 200, body: [] };
+		});
+		const feed = newLogFeed();
+		let errors = 0;
+		let successes = 0;
+		feed.onError(() => errors++);
+		feed.onSuccess(() => successes++);
+		feed.set(filters());
+		await vi.advanceTimersByTimeAsync(500);
+		expect(errors).toBe(1);
+		failing = false;
+		await vi.advanceTimersByTimeAsync(3500);
+		expect(successes).toBeGreaterThan(0);
 		feed.cancel();
 	});
 

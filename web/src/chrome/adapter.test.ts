@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { drainChromeOptions } from "./adapter";
 import { newOptionsRegistry } from "./options-registry.svelte";
 import type { ChromeOptionsBridge } from "./adapter-types";
@@ -88,5 +88,58 @@ describe("chrome options drain", () => {
 		expect(reg.itemsFor("live").length).toBe(1);
 		expect(reg.itemsFor("recordings")?.length).toBe(1);
 		expect(reg.itemsFor("live")?.[0]?.id).toBe("a");
+	});
+});
+
+describe("egg channel", () => {
+	it("6 clicks within 2s fire the bridge egg callback", async () => {
+		vi.useFakeTimers();
+		const { drainChromeOptions } = await import("./adapter");
+		let fired = 0;
+		window.chromeOptions = {
+			queue: [],
+			registered: false,
+			register() {},
+			update() {},
+			onEgg: () => fired++,
+		};
+		const reg = newOptionsRegistry();
+		drainChromeOptions(reg);
+		const { default: OptionsMenu } = await import("./OptionsMenu.svelte");
+		const { render, screen, fireEvent } = await import("@testing-library/svelte");
+		reg.register("live", {
+			id: "x", kind: "action", icon: "plus", label: "X", onAction() {},
+		});
+		render(OptionsMenu, { registry: reg, page: "live" });
+		const btn = screen.getByLabelText("Options");
+		for (let i = 0; i < 6; i++) {
+			await fireEvent.click(btn);
+			vi.advanceTimersByTime(200);
+		}
+		expect(fired).toBe(1);
+		vi.useRealTimers();
+	});
+
+	it("spread clicks do not fire", async () => {
+		vi.useFakeTimers();
+		const mod = await import("./adapter");
+		let fired = 0;
+		window.chromeOptions = {
+			queue: [], registered: false, register() {}, update() {},
+			onEgg: () => fired++,
+		};
+		const reg = newOptionsRegistry();
+		mod.drainChromeOptions(reg);
+		const { default: OptionsMenu } = await import("./OptionsMenu.svelte");
+		const { render, screen, fireEvent } = await import("@testing-library/svelte");
+		reg.register("live", { id: "x", kind: "action", icon: "plus", label: "X", onAction() {} });
+		render(OptionsMenu, { registry: reg, page: "live" });
+		const btn = screen.getByLabelText("Options");
+		for (let i = 0; i < 6; i++) {
+			await fireEvent.click(btn);
+			vi.advanceTimersByTime(600);
+		}
+		expect(fired).toBe(0);
+		vi.useRealTimers();
 	});
 });

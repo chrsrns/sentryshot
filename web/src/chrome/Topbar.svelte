@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <script lang="ts">
 	import type { UiData } from "../lib/wire-types";
+	import { tooltip } from "../lib/tooltip";
 	import type { SidebarModeMachine } from "./sidebarmode.svelte";
 	import type { OptionsRegistry } from "./options-registry.svelte";
 	import OptionsMenu from "./OptionsMenu.svelte";
@@ -28,6 +29,7 @@
 		<button
 			class="chrome-topbar-btn"
 			aria-label="Open navigation"
+			use:tooltip={"Open navigation"}
 			onclick={() => machine.openOverlay()}
 		>
 			<img class="icon-filter" src="assets/icons/feather/menu.svg" alt="" />
@@ -36,6 +38,7 @@
 		<button
 			class="chrome-topbar-btn"
 			aria-label={mode === "rail" ? "Expand sidebar" : "Collapse sidebar"}
+			use:tooltip={mode === "rail" ? "Expand sidebar" : "Collapse sidebar"}
 			onclick={() => (mode === "rail" ? machine.expand() : machine.collapse())}
 		>
 			<img class="icon-filter" src="assets/icons/feather/menu.svg" alt="" />

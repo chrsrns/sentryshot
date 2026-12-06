@@ -7,9 +7,13 @@
 
 import type { OptionsRegistry } from "./options-registry.svelte";
 
+// Drained egg callback — module-level so OptionsMenu can fire it.
+export let eggCallback: (() => void) | undefined;
+
 export function drainChromeOptions(registry: OptionsRegistry): void {
 	const bridge = window.chromeOptions;
 	if (!bridge) return;
+	eggCallback = bridge.onEgg;
 
 	const pageById = new Map<string, string>();
 
