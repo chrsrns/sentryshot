@@ -9,6 +9,7 @@
 import { mount } from "svelte";
 import { parseUiData } from "../lib/boot";
 import Chrome from "./Chrome.svelte";
+import chromeCss from "./chrome.css?raw";
 
 export function bootChrome(doc: Document = document): boolean {
 	// Pre-cutover inertness: tpl checkbox chrome still owns the layout.
@@ -39,5 +40,11 @@ export function bootChrome(doc: Document = document): boolean {
 }
 
 if (typeof window !== "undefined" && import.meta.env?.MODE !== "test") {
+	// Lane stylesheet travels inside the single-file bundle — injected as
+	// a <style> element rather than emitted as a separate asset (same
+	// pattern as the settings lane).
+	const style = document.createElement("style");
+	style.textContent = chromeCss;
+	document.head.appendChild(style);
 	bootChrome();
 }

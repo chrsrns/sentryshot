@@ -46,6 +46,8 @@
 			item.onAction?.();
 		} else if (item.kind === "select") {
 			expandedSelect = expandedSelect === item.id ? undefined : item.id;
+		} else if (item.kind === "popover") {
+			expandedSelect = expandedSelect === item.id ? undefined : item.id;
 		}
 	}
 
@@ -90,6 +92,14 @@
 						<span class="chrome-options-label">{opt.label}</span>
 					</button>
 				{/each}
+			{/if}
+			{#if item.kind === "popover" && expandedSelect === item.id && item.panel}
+				<div
+					class="chrome-options-panel"
+					{@attach (node) => {
+						node.appendChild(item.panel!);
+					}}
+				></div>
 			{/if}
 		{/each}
 	</div>
