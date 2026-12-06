@@ -277,9 +277,6 @@ progress[value]::-moz-progress-bar {
 
 	--scale: 1;
 	--spacing: 4px;
-	--sidebar-width: calc(var(--scale) * 18rem);
-	--topbar-height: calc(var(--scale) * 4rem);
-	--size-minus-topbar: calc(100% - var(--topbar-height));
 	--options-menu-btn-width: calc(var(--scale) * 3rem);
 	--gridsize: 1;
 	--color-text: hsl(215deg 40% 90%);

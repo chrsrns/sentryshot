@@ -266,3 +266,16 @@
 .chrome-logout.armed {
 	background: var(--color-red2, #a33);
 }
+
+/* Shared tooltip primitive — element appends to body, inverted surface. */
+.tt {
+	background: var(--color-text);
+	color: var(--color0);
+	font-size: calc(var(--scale, 1) * 1.2rem);
+	padding: 0.4rem 0.8rem;
+	border-radius: 0.4rem;
+	max-width: 32rem;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}

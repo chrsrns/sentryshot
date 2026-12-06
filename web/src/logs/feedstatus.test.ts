@@ -41,18 +41,7 @@ describe("feedstatus machine", () => {
 		expect(fs.state()).toBe("degraded");
 	});
 
-	it("identical failures coalesce — indicator count stays 1", () => {
-		const fs = newFeedStatus();
-		for (let i = 0; i < 3; i++) fs.failure({ status: 500, body: "boom" });
-		expect(fs.indicators().length).toBe(1);
-	});
 
-	it("distinct failures produce distinct coalesced indicators", () => {
-		const fs = newFeedStatus();
-		fs.failure({ status: 500, body: "boom" });
-		fs.failure({ status: 503, body: "down" });
-		expect(fs.indicators().length).toBe(2);
-	});
 
 	it("401 → disconnected immediately", () => {
 		const fs = newFeedStatus();
@@ -73,7 +62,6 @@ describe("feedstatus machine", () => {
 		for (let i = 0; i < 5; i++) fs.failure({ status: 500 });
 		fs.retry();
 		expect(fs.state()).toBe("ok");
-		expect(fs.indicators().length).toBe(0);
 	});
 
 	it("429 enters backoff — counted as failure", () => {

@@ -12,7 +12,7 @@
 	{% include "sidebar" %}
 	<div
 		id="content"
-		class="js-content absolute flex w-full h-full bg-color2"
+		class="absolute flex w-full h-full bg-color2"
 		style="box-sizing: border-box; overflow-x: hidden"
 	></div>
 </body>

@@ -19,14 +19,12 @@ export function newSidebarMode() {
 		localStorage.getItem(MODE_KEY) === "rail" ? "rail" : "expanded",
 	);
 	let overlayOpen = $state(false);
-	const crossingListeners: Array<() => void> = [];
 
 	function onWideChange() {
 		const crossing = wideMQ.matches !== wide;
 		wide = wideMQ.matches;
 		if (crossing) {
 			overlayOpen = false;
-			for (const cb of crossingListeners) cb();
 		}
 	}
 	function onCoarseChange() {
@@ -58,9 +56,6 @@ export function newSidebarMode() {
 		},
 		closeOverlay() {
 			overlayOpen = false;
-		},
-		onCrossing(cb: () => void) {
-			crossingListeners.push(cb);
 		},
 		destroy() {
 			wideMQ.removeEventListener("change", onWideChange);

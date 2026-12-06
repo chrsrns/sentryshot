@@ -2,7 +2,7 @@
 
 // @ts-check
 
-import { htmlToElem, escapeHtml } from "../libs/common.js";
+import { htmlToElem } from "../libs/common.js";
 
 /**
  * @typedef {Object} Modal
@@ -107,22 +107,6 @@ function newModal(label, content = []) {
 		testingCloseBtn: $closeBtn,
 	};
 }
-
-/**
- * @callback NewModalSelectFunc
- * @param {string} name
- * @param {string[]} options
- * @param {(name: string) => void} onSelect
- * @param {Element} $parent
- * @return {ModalSelect}
- */
-
-/**
- * @typedef {Object} ModalSelect
- * @property {() => void} open
- * @property {(v: string) => void} set
- * @property {() => boolean} isOpen
- */
 
 
 export { newModal };

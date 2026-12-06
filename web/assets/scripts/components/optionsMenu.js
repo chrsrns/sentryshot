@@ -16,30 +16,6 @@ import { newTimeNow } from "../libs/time.js";
  * @property {() => void} init
  */
 
-/** @param {Element[]} buttons */
-function newOptionsMenu(buttons) {
-	// Post-cutover the legacy chrome DOM is absent — every write here is a
-	// guarded no-op; the svelte chrome owns the menu via the bridge.
-	const $optionsBtn = document.getElementById("topbar-options-btn");
-	if ($optionsBtn) {
-		$optionsBtn.style.visibility = "visible";
-	}
-
-	return {
-		elems: buttons,
-		/** @param {() => void} cb */
-		onMenuBtnclick(cb) {
-			// Post-cutover the svelte options button owns clicks — register
-			// through the bridge so the 6-click burst still reaches us.
-			if (window.chromeOptions) {
-				window.chromeOptions.onEgg = cb;
-				return;
-			}
-			const ob = document.getElementById("options-btn");
-			if (ob) ob.addEventListener("click", cb);
-		},
-	};
-}
 
 /**
  * @param {() => void} onClick
@@ -132,77 +108,7 @@ function newGridSizeOps(content) {
 	};
 }
 
-const newOptionsBtn = {
-	/** @param {GridSizeContent} content */
-	gridSize(content) {
-		const ops = newGridSizeOps(content);
-		const $plus = newOptionsMenuBtn(ops.larger, "assets/icons/feather/plus.svg");
-		const $minus = newOptionsMenuBtn(ops.smaller, "assets/icons/feather/minus.svg");
-		return [$plus, $minus];
-	},
-	/**
-	 * @param {string} timeZone
-	 * @param {DatePickerContent} content
-	 * @param {boolean} weekStartSunday
-	 * @param {Time=} minTime,
-	 */
-	date(timeZone, content, weekStartSunday, minTime) {
-		const datePicker = newDatePicker(timeZone, content, weekStartSunday, minTime);
-		const icon = "assets/icons/feather/calendar.svg";
-		const popup = newOptionsPopup(icon, datePicker.elems);
 
-		return {
-			elems: popup.elems,
-			testing: datePicker.testing,
-			testingBtn: popup.testingBtn,
-		};
-	},
-
-
-};
-
-/**
- * @typedef {Object} Popup
- * @property {Element[]} elems
- * @property {() => void} toggle
- * @property {Element} $popup
- * @property {HTMLButtonElement} testingBtn
- *
- */
-
-/**
- * @param {string} icon
- * @param {Element[]} content
- * @return {Popup}
- */
-function newOptionsPopup(icon, content) {
-	const toggle = () => {
-		$popup.classList.toggle("options-popup-open");
-	};
-	const $btn = newOptionsMenuBtn(toggle, icon);
-	const $popup = htmlToElem(
-		/* HTML */ `
-			<div
-				class="options-popup absolute flex-col m-auto bg-color2"
-				style="display: none; max-height: 100dvh;"
-			></div>
-		`,
-		[
-			htmlToElem(
-				//
-				`<div style="overflow-y: auto;"></div>`,
-				content,
-			),
-		],
-	);
-
-	return {
-		elems: [$btn, $popup],
-		toggle,
-		$popup,
-		testingBtn: $btn,
-	};
-}
 
 const months = [
 	"January",
@@ -771,8 +677,6 @@ function chromeRegisterGroups(page, monitorGroups, content) {
 }
 
 export {
-	newOptionsMenu,
-	newOptionsBtn,
 	newOptionsMenuBtn,
 	newDatePicker,
 	ensureChromeBridge,

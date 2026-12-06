@@ -19,11 +19,9 @@ export function newFeedStatus() {
 	let state = $state<FeedState>("ok");
 	let consecutive = 0;
 	let firstFailureAt = 0;
-	let indicatorMap = new Map<string, Failure>();
 
 	return {
 		state: () => state,
-		indicators: () => [...indicatorMap.values()],
 		failure(f: Failure) {
 			if (f.status === 401) {
 				state = "disconnected";
@@ -31,8 +29,6 @@ export function newFeedStatus() {
 			}
 			if (consecutive === 0) firstFailureAt = Date.now();
 			consecutive++;
-			const key = `${f.status}:${f.body ?? ""}`;
-			indicatorMap.set(key, f);
 			if (state === "disconnected") return;
 			if (consecutive >= 5 || Date.now() - firstFailureAt >= 30000) {
 				state = "sustained";
@@ -43,12 +39,10 @@ export function newFeedStatus() {
 		success() {
 			state = "ok";
 			consecutive = 0;
-			indicatorMap = new Map();
 		},
 		retry() {
 			state = "ok";
 			consecutive = 0;
-			indicatorMap = new Map();
 		},
 	};
 }

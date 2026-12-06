@@ -114,14 +114,13 @@ describe("sidebar mode machine", () => {
 		m.destroy();
 	});
 
-	it("crossing notifies listeners so drawer can close", () => {
+	it("crossing resets overlay so drawer closes", () => {
 		installMatchMedia(false, true);
 		const m = newSidebarMode();
-		let crossed = 0;
-		m.onCrossing(() => crossed++);
 		m.openOverlay();
+		expect(m.mode()).toBe("overlay-open");
 		setWide(true);
-		expect(crossed).toBe(1);
+		expect(m.mode()).not.toBe("overlay-open");
 		m.destroy();
 	});
 

@@ -6,6 +6,7 @@ import { sortByName } from "./libs/common.js";
 import {
 	newOptionsMenuBtn,
 	chromeRegister,
+	ensureChromeBridge,
 	chromeUpdate,
 	chromeRegisterGridSize,
 	chromeRegisterGroups,
@@ -219,6 +220,9 @@ function init(uiData) {
 	if (Object.keys(uiData.monitorGroups).length > 0) {
 		chromeRegisterGroups("live", uiData.monitorGroups, viewer);
 	}
+
+	ensureChromeBridge();
+	window.chromeOptions.onEgg = () => viewer.enableDebugging();
 
 	viewer.reset();
 
