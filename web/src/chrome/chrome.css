@@ -46,7 +46,12 @@
 }
 
 .chrome-topbar-page {
-	flex: 1;
+	/* Absolute-centered on the viewport: flex-centering skews whenever the
+	   trailing options button is absent (pages without registry items). */
+	position: absolute;
+	left: 50%;
+	transform: translateX(-50%);
+	pointer-events: none;
 	text-align: center;
 	font-size: calc(var(--scale, 1) * 1.5rem);
 	color: var(--color-text, white);
