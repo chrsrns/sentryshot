@@ -14,6 +14,7 @@
 	display: flex;
 	flex-direction: column;
 	height: 100%;
+	color: var(--color-text, white);
 }
 
 .logs-toolbar {
@@ -33,7 +34,6 @@
 	padding: calc(var(--scale, 1) * 0.35rem) calc(var(--scale, 1) * 0.6rem);
 	font-size: calc(var(--scale, 1) * 0.95rem);
 	cursor: pointer;
-	min-height: 44px;
 	font-family: inherit;
 }
 
@@ -42,8 +42,7 @@
 	background: transparent;
 	border: none;
 	cursor: pointer;
-	min-width: 44px;
-	min-height: 44px;
+	color: inherit;
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -61,8 +60,6 @@
 
 button.logs-status-indicator.sustained {
 	color: var(--color-yellow, #fc6);
-	min-width: 44px;
-	min-height: 44px;
 }
 
 .logs-disconnected {
@@ -139,14 +136,12 @@ button.logs-status-indicator.sustained {
 	border-radius: var(--radius-lg, 4px);
 	padding: calc(var(--scale, 1) * 0.5rem);
 	font-size: calc(var(--scale, 1) * 1rem);
-	min-height: 44px;
 }
 
 .filter-check {
 	display: flex;
 	align-items: center;
 	gap: calc(var(--scale, 1) * 0.5rem);
-	min-height: 44px;
 	cursor: pointer;
 }
 
@@ -162,7 +157,6 @@ button.logs-status-indicator.sustained {
 	border: none;
 	border-radius: var(--radius-lg, 4px);
 	padding: calc(var(--scale, 1) * 0.5rem);
-	min-height: 44px;
 	cursor: pointer;
 }
 
@@ -190,4 +184,34 @@ button.logs-status-indicator.sustained {
 .logs-filter-btn {
 	gap: calc(var(--scale, 1) * 0.25rem);
 	padding: 0 calc(var(--scale, 1) * 0.5rem);
+}
+
+/* Hit targets ≥44px only where V376 requires: narrow viewport ∨ coarse pointer. */
+@media (width < 48em) {
+	.logs-chip,
+	.logs-filter-btn,
+	button.logs-status-indicator.sustained,
+	.filter-select,
+	.filter-check,
+	.filter-clear {
+		min-height: 44px;
+	}
+	.logs-filter-btn,
+	button.logs-status-indicator.sustained {
+		min-width: 44px;
+	}
+}
+
+.chrome-coarse .logs-chip,
+.chrome-coarse .logs-filter-btn,
+.chrome-coarse button.logs-status-indicator.sustained,
+.chrome-coarse .filter-select,
+.chrome-coarse .filter-check,
+.chrome-coarse .filter-clear {
+	min-height: 44px;
+}
+
+.chrome-coarse .logs-filter-btn,
+.chrome-coarse button.logs-status-indicator.sustained {
+	min-width: 44px;
 }
