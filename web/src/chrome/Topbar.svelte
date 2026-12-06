@@ -2,13 +2,16 @@
 <script lang="ts">
 	import type { UiData } from "../lib/wire-types";
 	import type { SidebarModeMachine } from "./sidebarmode.svelte";
+	import type { OptionsRegistry } from "./options-registry.svelte";
+	import OptionsMenu from "./OptionsMenu.svelte";
 
 	interface Props {
 		uiData: UiData;
 		machine: SidebarModeMachine;
+		registry: OptionsRegistry;
 	}
 
-	let { uiData, machine }: Props = $props();
+	let { uiData, machine, registry }: Props = $props();
 	const mode = $derived(machine.mode());
 	const wide = $derived(machine.isWide());
 
@@ -41,4 +44,5 @@
 	{#if !wide}
 		<h1 class="chrome-topbar-page">{pageNames[uiData.currentPage] ?? uiData.currentPage}</h1>
 	{/if}
+	<OptionsMenu {registry} page={uiData.currentPage} coarse={machine.coarse() || !wide} />
 </header>

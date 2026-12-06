@@ -165,3 +165,73 @@
 .drawer-backdrop[hidden] {
 	display: none;
 }
+
+/* Options menu — anchored popover with icon+label rows. */
+.chrome-options-btn {
+	height: var(--chrome-topbar-h);
+	aspect-ratio: 1;
+	background: transparent;
+	border: none;
+	cursor: pointer;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+}
+
+.chrome-options-btn img {
+	width: 55%;
+	height: 55%;
+}
+
+.chrome-options-menu {
+	background: var(--color1);
+	border: 1px solid var(--color2);
+	display: flex;
+	flex-direction: column;
+	min-width: calc(var(--scale, 1) * 12rem);
+}
+
+.chrome-options-row {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--scale, 1) * 0.75rem);
+	padding: calc(var(--scale, 1) * 0.5rem) calc(var(--scale, 1) * 0.75rem);
+	background: transparent;
+	border: none;
+	color: var(--color-text, white);
+	cursor: pointer;
+	text-align: left;
+	min-height: calc(var(--scale, 1) * 2.5rem);
+}
+
+.chrome-options-menu.coarse .chrome-options-row {
+	min-height: 44px;
+}
+
+.chrome-options-row:hover {
+	background: var(--color2);
+}
+
+.chrome-options-icon {
+	width: calc(var(--scale, 1) * 1.25rem);
+	height: calc(var(--scale, 1) * 1.25rem);
+	flex-shrink: 0;
+}
+
+.chrome-options-label {
+	flex: 1;
+}
+
+.chrome-options-state {
+	opacity: 0.7;
+	margin-left: calc(var(--scale, 1) * 0.5rem);
+}
+
+.chrome-options-choice {
+	padding-left: calc(var(--scale, 1) * 2.75rem);
+}
+
+.chrome-options-choice.selected {
+	background: var(--color2);
+}
