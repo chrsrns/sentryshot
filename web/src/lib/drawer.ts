@@ -16,7 +16,9 @@
 // posture). Closed drawers never act on popstate.
 
 interface DrawerOpts {
-	invoker?: HTMLElement | undefined;
+	// Static element, or getter resolved at close time — use a getter when
+	// the invoker identity is only known at open time (framework state).
+	invoker?: HTMLElement | (() => HTMLElement | undefined) | undefined;
 	// Optional backdrop element: visibility synced with open state, click
 	// closes the drawer. Caller-owned placement like the panel.
 	backdrop?: HTMLElement | undefined;
@@ -28,7 +30,7 @@ interface DrawerOpts {
 interface Entry {
 	id: number;
 	panel: HTMLElement;
-	invoker?: HTMLElement | undefined;
+	invoker?: HTMLElement | (() => HTMLElement | undefined) | undefined;
 	backdrop?: HTMLElement | undefined;
 	onclose?: (() => void) | undefined;
 	previouslyFocused: Element | null;
@@ -65,7 +67,8 @@ function closeLocal(entry: Entry) {
 	}
 	entry.panel.hidden = true;
 	registry = registry.filter((e) => e !== entry);
-	const target = entry.invoker ?? entry.previouslyFocused;
+	const inv = typeof entry.invoker === "function" ? entry.invoker() : entry.invoker;
+	const target = inv ?? entry.previouslyFocused;
 	if (target instanceof HTMLElement) target.focus();
 	entry.onclose?.();
 }

@@ -46,6 +46,7 @@
 	});
 
 	let feedRef: ReturnType<typeof newLogFeed> | undefined;
+	let filterBtn: HTMLButtonElement | undefined = $state();
 
 	onMount(() => {
 		const feed = newLogFeed();
@@ -55,9 +56,9 @@
 		feed.onError((err) => {
 			feedStatus.failure({ status: err.status, body: err.body });
 			const key = `${err.status}:${err.body ?? ""}`;
-			if (!toasted.has(key)) {
+			if (err.status !== 0 && !toasted.has(key)) {
 				toasted.add(key);
-				pushToast("error", `Log feed error (${err.status || "network"}) — retrying`);
+				pushToast("error", `Log feed error (${err.status}) — retrying`);
 			}
 		});
 		feed.onSuccess(() => feedStatus.success());
@@ -97,7 +98,7 @@
 		{:else if feedStatus.state() === "degraded"}
 			<span class="logs-status-indicator">Reconnecting…</span>
 		{/if}
-		<button class="logs-filter-btn" aria-label="Open filters" onclick={() => (drawerOpen = true)}>
+		<button class="logs-filter-btn" aria-label="Open filters" bind:this={filterBtn} onclick={() => (drawerOpen = true)}>
 			<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" /><span class="logs-filter-label">Filters</span>
 		</button>
 	</div>
@@ -114,6 +115,7 @@
 	{/if}
 	<FilterDrawer
 		open={drawerOpen}
+		invoker={filterBtn}
 		{filterState}
 		monitors={monitorList}
 		sources={(uiData.logSources as string[]) ?? []}

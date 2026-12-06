@@ -8,13 +8,14 @@
 		filterState: FilterState;
 		monitors: Array<{ id: string; name: string }>;
 		sources: string[];
+		invoker?: HTMLElement | undefined;
 		onclose: () => void;
 	}
 
-	let { open, filterState, monitors, sources, onclose }: Props = $props();
+	let { open, filterState, monitors, sources, invoker, onclose }: Props = $props();
 </script>
 
-<Drawer {open} side="right" label="Log filters" {onclose}>
+<Drawer {open} side="right" label="Log filters" {invoker} {onclose}>
 	<div class="filter-drawer">
 		<h2 class="filter-heading">Filters</h2>
 

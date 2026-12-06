@@ -55,7 +55,7 @@ function newModal(label, content = []) {
 					position: fixed;
 					top: 0;
 					left: 0;
-					z-index: 20;
+					z-index: 97;
 					display: none;
 					overflow-y: auto;
 					background-color: rgb(0 0 0 / 40%);

@@ -5,7 +5,7 @@
 
 	interface Props {
 		open?: boolean;
-		invoker?: HTMLElement;
+		invoker?: HTMLElement | undefined;
 		side?: "left" | "right";
 		label?: string;
 		children?: import("svelte").Snippet;
@@ -19,7 +19,7 @@
 	let drawer: Drawer | undefined;
 
 	onMount(() => {
-		drawer = newDrawer(panel, { invoker, backdrop, onclose });
+		drawer = newDrawer(panel, { invoker: () => invoker, backdrop, onclose });
 		return () => {
 			drawer?.close();
 		};

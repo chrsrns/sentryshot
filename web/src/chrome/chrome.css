@@ -56,6 +56,8 @@
 	top: var(--chrome-topbar-h);
 	bottom: 0;
 	left: 0;
+	display: flex;
+	flex-direction: column;
 	background: var(--color1);
 	z-index: 50;
 	overflow-x: hidden;
@@ -73,7 +75,9 @@
 .chrome-nav {
 	display: flex;
 	flex-direction: column;
-	height: 100%;
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
 }
 
 .chrome-nav-link {
@@ -144,6 +148,8 @@
 	top: 0;
 	bottom: 0;
 	left: 0;
+	display: flex;
+	flex-direction: column;
 	width: min(calc(var(--scale, 1) * 18rem), 85vw);
 	background: var(--color1);
 	z-index: 90;

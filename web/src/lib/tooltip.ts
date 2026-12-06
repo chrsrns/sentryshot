@@ -90,6 +90,21 @@ export function tooltip(node: HTMLElement, text: string) {
 	document.addEventListener("keydown", onKeydown);
 
 	return {
+		update(newText: string) {
+			text = newText;
+			if (!open) return;
+			if (!text) {
+				hide();
+				return;
+			}
+			if (tip) {
+				tip.textContent = text;
+				const { top, left, placement } = place(tip, node);
+				tip.style.top = `${top}px`;
+				tip.style.left = `${left}px`;
+				tip.dataset.placement = placement;
+			}
+		},
 		destroy() {
 			hide();
 			node.removeEventListener("mouseenter", schedule);

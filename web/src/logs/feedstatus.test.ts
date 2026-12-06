@@ -57,6 +57,25 @@ describe("feedstatus machine", () => {
 		expect(fs.state()).toBe("sustained");
 	});
 
+	it("continuous failure past 60s escalates to disconnected", () => {
+		const fs = newFeedStatus();
+		fs.failure({ status: 500 });
+		vi.advanceTimersByTime(31000);
+		fs.failure({ status: 500 });
+		expect(fs.state()).toBe("sustained");
+		vi.advanceTimersByTime(30000);
+		fs.failure({ status: 500 });
+		expect(fs.state()).toBe("disconnected");
+	});
+
+	it("network failure past 60s also escalates to disconnected", () => {
+		const fs = newFeedStatus();
+		fs.failure({ status: 0 });
+		vi.advanceTimersByTime(61000);
+		fs.failure({ status: 0 });
+		expect(fs.state()).toBe("disconnected");
+	});
+
 	it("retry resets machine to ok", () => {
 		const fs = newFeedStatus();
 		for (let i = 0; i < 5; i++) fs.failure({ status: 500 });

@@ -93,6 +93,7 @@
 		open={overlayOpen}
 		side="left"
 		label="Main navigation"
+		invoker={machine.invoker()}
 		onclose={() => machine.closeOverlay()}
 	>
 		{@render navLinks(false)}

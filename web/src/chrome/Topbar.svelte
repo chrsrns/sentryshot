@@ -30,7 +30,7 @@
 			class="chrome-topbar-btn"
 			aria-label="Open navigation"
 			use:tooltip={"Open navigation"}
-			onclick={() => machine.openOverlay()}
+			onclick={(e) => machine.openOverlay(e.currentTarget)}
 		>
 			<img class="icon-filter" src="assets/icons/feather/menu.svg" alt="" />
 		</button>

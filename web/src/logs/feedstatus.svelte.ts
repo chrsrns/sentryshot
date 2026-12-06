@@ -30,7 +30,12 @@ export function newFeedStatus() {
 			if (consecutive === 0) firstFailureAt = Date.now();
 			consecutive++;
 			if (state === "disconnected") return;
-			if (consecutive >= 5 || Date.now() - firstFailureAt >= 30000) {
+			const elapsed = Date.now() - firstFailureAt;
+			if (elapsed >= 60000) {
+				// Bounded retry window spent — explicit disconnected state,
+				// user-owned retry. Feed keeps polling regardless.
+				state = "disconnected";
+			} else if (consecutive >= 5 || elapsed >= 30000) {
 				state = "sustained";
 			} else if (state === "ok") {
 				state = "degraded";

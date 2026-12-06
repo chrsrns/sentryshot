@@ -19,6 +19,7 @@ export function newSidebarMode() {
 		localStorage.getItem(MODE_KEY) === "rail" ? "rail" : "expanded",
 	);
 	let overlayOpen = $state(false);
+	let overlayInvoker: HTMLElement | undefined;
 
 	function onWideChange() {
 		const crossing = wideMQ.matches !== wide;
@@ -50,9 +51,13 @@ export function newSidebarMode() {
 			widePref = "expanded";
 			localStorage.setItem(MODE_KEY, "expanded");
 		},
-		openOverlay() {
+		openOverlay(invoker?: HTMLElement) {
 			if (wide) return;
+			overlayInvoker = invoker;
 			overlayOpen = true;
+		},
+		invoker() {
+			return overlayInvoker;
 		},
 		closeOverlay() {
 			overlayOpen = false;
