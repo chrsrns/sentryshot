@@ -10,7 +10,7 @@
     "lint-css": "npx stylelint './{,!(.cache|coverage)/**/!(vendor)/}*.css' --cache=true --cache-location=./node_modules/.cache/stylelint",
     "lint-css-fix": "npx stylelint './{,!(.cache|coverage)/**/!(vendor)/}*.css' --fix --cache=true --cache-location=./node_modules/.cache/stylelint",
     "ts": "npx tsc ./plugins/**/**/**.js ./web/**/**/**.js --lib es2021 --allowJs --checkJs --noEmit --downlevelIteration",
-    "build": "vite build --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts && LANE=chrome vite build --config web/vite.config.ts",
     "test-svelte": "vitest run --config web/vite.config.ts",
     "svelte-check": "svelte-check --tsconfig web/tsconfig.json"
   },

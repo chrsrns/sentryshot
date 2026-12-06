@@ -6,6 +6,7 @@
 	{% include "meta" %}
 	<script type="application/json" id="ui-data">{{ ui_data }}</script>
 	<script type="module" src="assets/dist/settings.js" defer></script>
+	<script type="module" src="assets/dist/chrome.js" defer></script>
 </head>
 <body class="flex" style="height: 100dvh; margin: 0; background-color: var(--color0)">
 	{% include "sidebar" %}
