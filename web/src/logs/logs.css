@@ -1,0 +1,165 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+
+/* Logs lane base — component styles are scoped; this carries only the
+   lane-level fill so the content slot becomes a full-height column. */
+
+#content {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+
+.logs-app {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+}
+
+.logs-toolbar {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--scale, 1) * 0.5rem);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	background: var(--color1);
+	flex-wrap: wrap;
+}
+
+.logs-chip {
+	background: var(--color2);
+	color: var(--color-text, white);
+	border: none;
+	border-radius: var(--radius-lg, 4px);
+	padding: calc(var(--scale, 1) * 0.35rem) calc(var(--scale, 1) * 0.6rem);
+	font-size: calc(var(--scale, 1) * 0.95rem);
+	cursor: pointer;
+	min-height: 44px;
+	font-family: inherit;
+}
+
+.logs-filter-btn {
+	margin-left: auto;
+	background: transparent;
+	border: none;
+	cursor: pointer;
+	min-width: 44px;
+	min-height: 44px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+}
+
+.logs-filter-btn img {
+	width: calc(var(--scale, 1) * 1.5rem);
+	height: calc(var(--scale, 1) * 1.5rem);
+}
+
+.logs-status-indicator {
+	font-size: calc(var(--scale, 1) * 0.9rem);
+	opacity: 0.8;
+}
+
+.logs-status-indicator.sustained {
+	color: var(--color-yellow, #fc6);
+}
+
+.logs-disconnected {
+	padding: calc(var(--scale, 1) * 2rem);
+	text-align: center;
+	color: var(--color-text, white);
+}
+
+.logs-list {
+	flex: 1;
+	overflow-y: auto;
+	font-family: monospace;
+	padding: calc(var(--scale, 1) * 0.5rem);
+}
+
+.log-entry {
+	padding: calc(var(--scale, 1) * 0.15rem) calc(var(--scale, 1) * 0.25rem);
+	white-space: pre-wrap;
+	word-break: break-word;
+	color: var(--color-text, white);
+}
+
+.log-level-error {
+	color: var(--color-red2, #f66);
+}
+
+.log-level-warning {
+	color: var(--color-yellow, #fc6);
+}
+
+.log-level-debug {
+	opacity: 0.7;
+}
+
+.log-prefix {
+	opacity: 0.85;
+}
+
+.filter-drawer {
+	padding: calc(var(--scale, 1) * 1rem);
+	display: flex;
+	flex-direction: column;
+	gap: calc(var(--scale, 1) * 1rem);
+	color: var(--color-text, white);
+}
+
+.filter-heading {
+	margin: 0;
+	font-size: calc(var(--scale, 1) * 1.5rem);
+}
+
+.filter-field {
+	display: flex;
+	flex-direction: column;
+	gap: calc(var(--scale, 1) * 0.5rem);
+	border: none;
+	padding: 0;
+	margin: 0;
+}
+
+.filter-label {
+	font-size: calc(var(--scale, 1) * 1.1rem);
+	opacity: 0.8;
+}
+
+.filter-select {
+	background: var(--color2);
+	color: var(--color-text, white);
+	border: 1px solid var(--color3, #444);
+	border-radius: var(--radius-lg, 4px);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	font-size: calc(var(--scale, 1) * 1rem);
+	min-height: 44px;
+}
+
+.filter-check {
+	display: flex;
+	align-items: center;
+	gap: calc(var(--scale, 1) * 0.5rem);
+	min-height: 44px;
+	cursor: pointer;
+}
+
+.filter-check input {
+	width: calc(var(--scale, 1) * 1.25rem);
+	height: calc(var(--scale, 1) * 1.25rem);
+	accent-color: var(--color2);
+}
+
+.filter-clear {
+	background: var(--color2);
+	color: var(--color-text, white);
+	border: none;
+	border-radius: var(--radius-lg, 4px);
+	padding: calc(var(--scale, 1) * 0.5rem);
+	min-height: 44px;
+	cursor: pointer;
+}
+
+.filter-clear:hover {
+	background: var(--color3);
+}

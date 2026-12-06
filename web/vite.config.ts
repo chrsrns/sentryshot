@@ -16,6 +16,7 @@ import { resolve } from "node:path";
 const laneInputs: Record<string, string> = {
 	settings: "src/settings/boot.ts",
 	chrome: "src/chrome/boot.ts",
+	logs: "src/logs/boot.ts",
 };
 const lane = process.env.LANE ?? "settings";
 if (!(lane in laneInputs)) {

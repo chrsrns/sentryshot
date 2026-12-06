@@ -35,10 +35,12 @@ export interface LogFeed {
 	cancel(): void;
 	onEntries(cb: (entries: LogEntry[]) => void): void;
 	onError(cb: (err: { kind: "feed" | "loader"; status: number; body: string }) => void): void;
+	onSuccess(cb: () => void): void;
 }
 
 export function newLogFeed(): LogFeed {
 	const entryCbs: Array<(entries: LogEntry[]) => void> = [];
+	const successCbs: Array<() => void> = [];
 	const errorCbs: Array<(err: { kind: "feed" | "loader"; status: number; body: string }) => void> = [];
 
 	let cancelled = false;
@@ -68,6 +70,7 @@ export function newLogFeed(): LogFeed {
 					return;
 				}
 				logs = await response.json();
+				for (const cb of successCbs) cb();
 			} catch (error) {
 				if (error instanceof DOMException && error.name === "AbortError") return;
 				emitError({ kind: "feed", status: 0, body: String(error) });
@@ -166,6 +169,9 @@ export function newLogFeed(): LogFeed {
 		},
 		onError(cb) {
 			errorCbs.push(cb);
+		},
+		onSuccess(cb) {
+			successCbs.push(cb);
 		},
 	};
 }
