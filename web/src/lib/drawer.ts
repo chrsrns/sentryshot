@@ -43,14 +43,19 @@ let registry: Entry[] = [];
 let nextId = 1;
 let popstateAttached = false;
 
+// Lane bundles each embed their own copy of this module — ids collide
+// across bundles. The owner token discriminates: distinct per module
+// instance, constant within it, so same-bundle entries stay ordered.
+const OWNER = Math.random().toString(36).slice(2);
+
 function ownShape(id: number): object {
-	return { drawer: 1, id };
+	return { drawer: 1, owner: OWNER, id };
 }
 
 function isOwnShape(state: unknown, id: number): boolean {
 	if (typeof state !== "object" || state === null) return false;
-	const s = state as { drawer?: number; id?: number };
-	return s.drawer === 1 && s.id === id;
+	const s = state as { drawer?: number; owner?: string; id?: number };
+	return s.drawer === 1 && s.owner === OWNER && s.id === id;
 }
 
 function focusables(panel: HTMLElement): HTMLElement[] {

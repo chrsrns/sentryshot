@@ -14,7 +14,7 @@ import AccountsTab from "./AccountsTab.svelte";
 import { monitorsStore, uiDataStore } from "../lib/state/stores.svelte";
 import { navigationGuard } from "../lib/navigation-guard.svelte";
 import { laneMode } from "../lib/lanewidth.svelte";
-import { toastStore } from "../lib/toasts.svelte";
+import { TOAST_EVENT } from "../lib/toasts.svelte";
 import {
 	installPopstateRouter,
 	resetForTests,
@@ -82,10 +82,17 @@ beforeEach(() => {
 	uiDataStore.data = undefined;
 	navigationGuard.dirty = false;
 	navigationGuard.saving = false;
-	toastStore.toasts = [];
 	setLane("wide");
 	vi.restoreAllMocks();
 });
+
+function captureToasts(): Array<{ kind: string; text: string }> {
+	const seen: Array<{ kind: string; text: string }> = [];
+	window.addEventListener(TOAST_EVENT, (e) => {
+		seen.push((e as CustomEvent).detail);
+	});
+	return seen;
+}
 
 function masterEl(): HTMLElement | null {
 	return document.querySelector(".master-pane");
@@ -159,6 +166,7 @@ describe("detail-back semantics", () => {
 	});
 
 	it("saving back is blocked with toast, selection kept", async () => {
+		const toasts = captureToasts();
 		setLane("narrow");
 		seed([monitor("a", "cam")]);
 		render(MonitorsTab, { props: { onadd: () => {} } });
@@ -166,7 +174,7 @@ describe("detail-back semantics", () => {
 		navigationGuard.saving = true;
 		await fireEvent.click(document.querySelector(".detail-back")!);
 		expect(masterDetail()?.classList.contains("has-selection")).toBe(true);
-		expect(toastStore.toasts.some((t) => t.text.includes("save in flight"))).toBe(true);
+		expect(toasts.some((t) => t.text.includes("save in flight"))).toBe(true);
 	});
 
 	it("dirty back shows confirm with return-to-list copy", async () => {

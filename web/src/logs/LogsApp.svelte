@@ -71,10 +71,9 @@
 				pushToast("error", `Log feed error (${err.status}) — retrying`);
 			}
 		});
-		feed.onSuccess(() => {
-			feedStatus.success();
-			toasted.clear();
-		});
+		// Dedup is permanent per signature: clearing on success would
+		// re-toast every flap cycle — the unbounded stack V387 prohibits.
+		feed.onSuccess(() => feedStatus.success());
 		filterState.applyNow();
 
 		const onScroll = () => {
