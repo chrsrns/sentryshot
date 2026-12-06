@@ -92,7 +92,7 @@ export function newFilterState(opts: Opts) {
 		chips() {
 			return {
 				level: `${level}+`,
-				monitors: `${monitors.length === 0 ? opts.allMonitors.length : monitors.length}/${opts.allMonitors.length}`,
+				monitors: monitors.length === 0 || monitors.length === opts.allMonitors.length ? "all" : `${monitors.length}/${opts.allMonitors.length}`,
 				sources: `${sources.length}/${opts.allSources.length}`,
 			};
 		},

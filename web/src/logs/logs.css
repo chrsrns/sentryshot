@@ -83,15 +83,19 @@
 	color: var(--color-text, white);
 }
 
-.log-level-error {
+.log-tag-error {
 	color: var(--color-red2, #f66);
 }
 
-.log-level-warning {
+.log-tag-info {
+	color: var(--color-green, #6c6);
+}
+
+.log-tag-warning {
 	color: var(--color-yellow, #fc6);
 }
 
-.log-level-debug {
+.log-tag-debug {
 	opacity: 0.7;
 }
 
@@ -168,4 +172,20 @@
    entries are inline text runs, restore inline layout. */
 .log-entry span {
 	display: inline;
+}
+
+.logs-title {
+	font-size: calc(var(--scale, 1) * 1.1rem);
+	font-weight: bold;
+	padding: 0 calc(var(--scale, 1) * 0.5rem);
+}
+
+.logs-filter-label {
+	color: var(--color-text, white);
+	margin-left: calc(var(--scale, 1) * 0.25rem);
+}
+
+.logs-filter-btn {
+	gap: calc(var(--scale, 1) * 0.25rem);
+	padding: 0 calc(var(--scale, 1) * 0.5rem);
 }

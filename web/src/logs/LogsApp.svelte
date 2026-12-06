@@ -72,8 +72,9 @@
 
 <div class="logs-app">
 	<div class="logs-toolbar">
+		<span class="logs-title">Logs</span>
 		<button class="logs-chip" onclick={() => (drawerOpen = true)}>level: {filterState.chips().level}</button>
-		<button class="logs-chip" onclick={() => (drawerOpen = true)}>monitors: {filterState.chips().monitors}</button>
+		<button class="logs-chip" onclick={() => (drawerOpen = true)}>monitor: {filterState.chips().monitors}</button>
 		<button class="logs-chip" onclick={() => (drawerOpen = true)}>sources: {filterState.chips().sources}</button>
 		{#if feedStatus.state() === "sustained" || feedStatus.state() === "degraded"}
 			<span class="logs-status-indicator" class:sustained={feedStatus.state() === "sustained"}>
@@ -81,7 +82,7 @@
 			</span>
 		{/if}
 		<button class="logs-filter-btn" aria-label="Open filters" onclick={() => (drawerOpen = true)}>
-			<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" />
+			<img class="icon-filter" src="assets/icons/feather/sliders.svg" alt="" /><span class="logs-filter-label">Filters</span>
 		</button>
 	</div>
 	<div class="logs-list" bind:this={listEl}>
