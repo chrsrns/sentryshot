@@ -16,21 +16,21 @@
 // posture). Closed drawers never act on popstate.
 
 interface DrawerOpts {
-	invoker?: HTMLElement;
+	invoker?: HTMLElement | undefined;
 	// Optional backdrop element: visibility synced with open state, click
 	// closes the drawer. Caller-owned placement like the panel.
-	backdrop?: HTMLElement;
+	backdrop?: HTMLElement | undefined;
 	// Called on every open→closed transition, including browser-back and
 	// Escape closes, so framework state can resync.
-	onclose?: () => void;
+	onclose?: (() => void) | undefined;
 }
 
 interface Entry {
 	id: number;
 	panel: HTMLElement;
-	invoker?: HTMLElement;
-	backdrop?: HTMLElement;
-	onclose?: () => void;
+	invoker?: HTMLElement | undefined;
+	backdrop?: HTMLElement | undefined;
+	onclose?: (() => void) | undefined;
 	previouslyFocused: Element | null;
 	open: boolean;
 	keydownHandler: (e: KeyboardEvent) => void;
@@ -123,16 +123,16 @@ export function newDrawer(panel: HTMLElement, opts: DrawerOpts = {}): Drawer {
 		const inside = active !== null && panel.contains(active);
 		if (!inside) {
 			e.preventDefault();
-			items[0].focus();
+			items[0]?.focus();
 			return;
 		}
 		const idx = items.indexOf(active);
 		if (!e.shiftKey && idx === items.length - 1) {
 			e.preventDefault();
-			items[0].focus();
+			items[0]?.focus();
 		} else if (e.shiftKey && idx === 0) {
 			e.preventDefault();
-			items[items.length - 1].focus();
+			items[items.length - 1]?.focus();
 		}
 	};
 

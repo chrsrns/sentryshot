@@ -103,7 +103,7 @@ export function newLogFeed(): LogFeed {
 		try {
 			const response = await fetch(
 				`api/log/query?${query(filters, loaderCursor, { limit: LOADER_PAGE })}`,
-				{ signal: sessionAbort?.signal },
+				{ signal: sessionAbort?.signal ?? null },
 			);
 			if (cancelled || gen !== generation) return;
 			if (response.status !== 200) {

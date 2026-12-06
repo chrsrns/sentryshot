@@ -51,7 +51,7 @@
 				selected = undefined;
 			},
 			resetWorking: () => {
-				working = toWorking(snapshot(loaded));
+				working = snapshot(loaded);
 			},
 			selected: () => (hasSelection ? selected : undefined),
 		}),

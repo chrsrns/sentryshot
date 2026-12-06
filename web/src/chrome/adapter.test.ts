@@ -86,7 +86,7 @@ describe("chrome options drain", () => {
 		const reg = newOptionsRegistry();
 		drainChromeOptions(reg);
 		expect(reg.itemsFor("live").length).toBe(1);
-		expect(reg.itemsFor("recordings").length).toBe(1);
-		expect(reg.itemsFor("live")[0].id).toBe("a");
+		expect(reg.itemsFor("recordings")?.length).toBe(1);
+		expect(reg.itemsFor("live")?.[0]?.id).toBe("a");
 	});
 });

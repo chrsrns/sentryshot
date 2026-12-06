@@ -74,7 +74,7 @@ export function newPopover(invoker: HTMLElement, panel: HTMLElement): Popover {
 		} else {
 			next = idx < 0 ? list.length - 1 : Math.max(idx - 1, 0);
 		}
-		list[next].focus();
+		list[next]?.focus();
 	}
 
 	function onDocMouseDown(e: MouseEvent) {
