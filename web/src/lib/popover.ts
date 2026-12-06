@@ -66,6 +66,10 @@ export function newPopover(invoker: HTMLElement, panel: HTMLElement): Popover {
 		if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
 		const list = items();
 		if (list.length === 0) return;
+		// Only walk the menu when focus is already on a row — nested
+		// non-input controls (date-picker buttons) keep their arrows.
+		const active = document.activeElement as HTMLElement;
+		if (!list.includes(active)) return;
 		e.preventDefault();
 		const idx = list.indexOf(document.activeElement as HTMLElement);
 		let next: number;
@@ -81,10 +85,9 @@ export function newPopover(invoker: HTMLElement, panel: HTMLElement): Popover {
 		if (!open) return;
 		const t = e.target as Node;
 		if (panel.contains(t)) return;
-		if (invoker.contains(t)) {
-			close();
-			return;
-		}
+		// Invoker clicks are the toggle owner's business — closing here
+		// would race the subsequent click handler into reopening.
+		if (invoker.contains(t)) return;
 		close();
 	}
 

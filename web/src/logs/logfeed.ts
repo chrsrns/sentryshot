@@ -102,7 +102,10 @@ export function newLogFeed(): LogFeed {
 				emitEntries(fresh);
 			}
 			const elapsed = Date.now() - started;
-			const wait = Math.max(0, POLL_INTERVAL_MS - elapsed);
+			// Empty result = nothing new — quiet 3s like vanilla, not the
+			// active-feed 200ms interval.
+			const floor = !logs || logs.length === 0 ? BACKOFF_MS : POLL_INTERVAL_MS;
+			const wait = Math.max(0, floor - elapsed);
 			await new Promise((r) => setTimeout(r, wait));
 		}
 	}

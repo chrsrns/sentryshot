@@ -160,9 +160,12 @@ export function newDrawer(panel: HTMLElement, opts: DrawerOpts = {}): Drawer {
 			if (entry.open) return;
 			ensurePopstate();
 			entry.open = true;
+			// Fresh id every open: a consumed entry's debris must never
+			// alias a later reopen under multi-step history jumps.
+			entry.id = nextId++;
 			entry.previouslyFocused = document.activeElement;
 			registry.push(entry);
-			history.pushState(ownShape(id), "");
+			history.pushState(ownShape(entry.id), "");
 			panel.hidden = false;
 			if (entry.backdrop) {
 				entry.backdrop.hidden = false;

@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 <script lang="ts">
-	import { onMount } from "svelte";
+	import { onMount, tick } from "svelte";
 	import type { UiData } from "../lib/wire-types";
 	import type { LogEntry as LogEntryType, LogFilters } from "./types";
 	import { newLogFeed } from "./logfeed";
@@ -51,7 +51,17 @@
 	onMount(() => {
 		const feed = newLogFeed();
 		feedRef = feed;
-		feed.onEntries(sortInsert);
+		const ensureFilled = async () => {
+			// Vanilla loader parity: short lists must keep pulling pages until
+			// scrollable — no scrollbar means no scroll events otherwise.
+			await tick();
+			if (!listEl || !feedRef) return;
+			if (listEl.scrollHeight <= listEl.clientHeight + 200) feedRef.lazyLoad();
+		};
+		feed.onEntries((es) => {
+			sortInsert(es);
+			void ensureFilled();
+		});
 		const toasted = new Set<string>();
 		feed.onError((err) => {
 			feedStatus.failure({ status: err.status, body: err.body });
@@ -61,7 +71,10 @@
 				pushToast("error", `Log feed error (${err.status}) — retrying`);
 			}
 		});
-		feed.onSuccess(() => feedStatus.success());
+		feed.onSuccess(() => {
+			feedStatus.success();
+			toasted.clear();
+		});
 		filterState.applyNow();
 
 		const onScroll = () => {
@@ -70,8 +83,12 @@
 			if (nearBottom) feed.lazyLoad();
 		};
 		listEl?.addEventListener("scroll", onScroll);
+		window.addEventListener("resize", ensureFilled);
+		window.addEventListener("orientationchange", ensureFilled);
 		return () => {
 			listEl?.removeEventListener("scroll", onScroll);
+			window.removeEventListener("resize", ensureFilled);
+			window.removeEventListener("orientationchange", ensureFilled);
 			feed.cancel();
 		};
 	});
@@ -103,7 +120,7 @@
 		</button>
 	</div>
 	<div class="logs-list" bind:this={listEl}>
-		{#each entries as entry (entry.time + entry.source + entry.message)}
+		{#each entries as entry (entry.time + entry.source + entry.message + (entry.monitorID ?? ""))}
 			<LogEntryRow {entry} timeZone={uiData.tz as string} {monitorName} />
 		{/each}
 	</div>

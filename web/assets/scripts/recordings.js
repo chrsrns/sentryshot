@@ -16,6 +16,7 @@ import { newPlayer } from "./components/player.js";
 import {
 	newDatePicker,
 	chromeRegister,
+	chromeUpdate,
 	chromeRegisterGridSize,
 	chromeRegisterGroups,
 } from "./components/optionsMenu.js";
@@ -554,6 +555,7 @@ function init(uiData) {
 		onSelect(selected) {
 			viewer.setMonitors([selected]);
 			viewer.reset();
+			chromeUpdate("monitor-picker", { state: selected });
 		},
 	});
 	if (Object.keys(uiData.monitorGroups).length > 0) {

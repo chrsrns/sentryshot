@@ -49,7 +49,10 @@ describe("logfeed", () => {
 	});
 
 	it("feed polls slow-poll at 200ms cadence", async () => {
-		const calls = mockFetchSequence(() => ({ status: 200, body: [] }));
+		const entry = { time: 1, level: "info", source: "s", message: "m" };
+		const calls = mockFetchSequence((url) =>
+			url.includes("slow-poll") ? { status: 200, body: [entry] } : { status: 200, body: [] },
+		);
 		const feed = newLogFeed();
 		feed.set(filters());
 		await vi.advanceTimersByTimeAsync(1000);

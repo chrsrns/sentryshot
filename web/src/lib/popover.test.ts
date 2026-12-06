@@ -124,12 +124,22 @@ describe("popover", () => {
 		pop.close();
 	});
 
-	it("invoker click while open closes (toggle)", () => {
+	it("invoker mousedown does not close — the toggle owner owns invoker clicks", () => {
+		// Closing here would race the owner's subsequent click handler into
+		// reopening: mousedown-close then click-toggle = menu never closes.
 		const inv = invokerAt({});
 		const pop = newPopover(inv, panelWith(["a"]));
 		pop.open();
 		expect(pop.isOpen()).toBe(true);
 		inv.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+		expect(pop.isOpen()).toBe(true);
+	});
+
+	it("outside mousedown still closes", () => {
+		const inv = invokerAt({});
+		const pop = newPopover(inv, panelWith(["a"]));
+		pop.open();
+		document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
 		expect(pop.isOpen()).toBe(false);
 	});
 

@@ -44,6 +44,12 @@
 		}
 	}
 
+	// Row expansion grows the panel downward — re-clamp against viewport.
+	$effect(() => {
+		void expandedSelect;
+		if (popover?.isOpen()) popover.reposition();
+	});
+
 	function closeAll() {
 		expandedSelect = undefined;
 		popover?.close();

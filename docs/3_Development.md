@@ -122,8 +122,8 @@ keys through the `Plugin::ui_data` trait method (collisions with templater
 builtin keys fail closed at boot).
 
 `make run`/`build`/`ci` run the vite build before cargo automatically and
-fail closed if `web/assets/dist/settings.js` or `web/assets/dist/chrome.js`
-is missing afterwards. The
+fail closed if `web/assets/dist/settings.js`, `web/assets/dist/chrome.js`,
+or `web/assets/dist/logs.js` is missing afterwards. The
 local toolbox flow (`cargo build` bypassing make) does not — run
 `npm run build` standalone in that loop. rust-embed embeds assets at
 compile time via `include_bytes!` and only dep-tracks files that existed

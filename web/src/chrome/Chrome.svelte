@@ -7,6 +7,7 @@
 	import { newOptionsRegistry } from "./options-registry.svelte";
 	import { drainChromeOptions } from "./adapter";
 	import Sidebar from "./Sidebar.svelte";
+	import Toasts from "../lib/components/Toasts.svelte";
 	import Topbar from "./Topbar.svelte";
 
 	interface Props {
@@ -31,4 +32,5 @@
 	     server-rendered #content subtree is adopted into it post-mount and
 	     must never hold svelte-managed children (reconciliation wipes). -->
 	<div class="chrome-content-slot"></div>
+	<Toasts />
 </div>
