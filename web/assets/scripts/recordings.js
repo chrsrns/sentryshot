@@ -9,6 +9,7 @@ import {
 	removeEmptyValues,
 	relativePathname,
 	htmlToElem,
+	sortByName,
 } from "./libs/common.js";
 import { NS_MILLISECOND, newTime } from "./libs/time.js";
 import { newPlayer } from "./components/player.js";
@@ -17,6 +18,9 @@ import {
 	newOptionsBtn,
 	newOptionsMenuBtn,
 	newDatePicker,
+	chromeRegister,
+	chromeRegisterGridSize,
+	chromeRegisterGroups,
 } from "./components/optionsMenu.js";
 import { newModal } from "./components/modal.js";
 import { newMultiPlay, computeWindowEnd } from "./multiplay.js";
@@ -529,8 +533,56 @@ function init(uiData) {
 		const group = newOptionsBtn.monitorGroup(uiData.monitorGroups, viewer);
 		buttons = [...buttons, ...group.elems];
 	}
+	// Dual-write: legacy rows populate the checkbox chrome while it exists;
+	// typed registrations mirror into the svelte chrome bridge.
 	const optionsMenu = newOptionsMenu(buttons);
-	document.getElementById("options-menu").replaceChildren(...optionsMenu.elems);
+	const $legacyMenu = document.getElementById("options-menu");
+	if ($legacyMenu) {
+		$legacyMenu.replaceChildren(...optionsMenu.elems);
+	}
+
+	chromeRegister({
+		page: "recordings",
+		id: "multiplay",
+		kind: "action",
+		icon: "film",
+		label: "Multiplay",
+		onAction: mpToggle,
+	});
+	chromeRegisterGridSize("recordings", viewer);
+	const chromeDatePicker = newDatePicker(
+		uiData.tz,
+		viewer,
+		uiData.flags.weekStartSunday,
+		minTime,
+	);
+	chromeRegister({
+		page: "recordings",
+		id: "date-picker",
+		kind: "popover",
+		icon: "calendar",
+		label: "Date",
+		panel: chromeDatePicker.elems[0],
+	});
+	const monitorOptions = sortByName(uiData.monitorsInfo).map((m) => ({
+		value: m.id,
+		label: m.name,
+	}));
+	chromeRegister({
+		page: "recordings",
+		id: "monitor-picker",
+		kind: "select",
+		icon: "video",
+		label: "Monitor",
+		options: monitorOptions,
+		onSelect(selected) {
+			viewer.setMonitors([selected]);
+			viewer.reset();
+		},
+	});
+	if (Object.keys(uiData.monitorGroups).length > 0) {
+		chromeRegisterGroups("recordings", uiData.monitorGroups, viewer);
+	}
 
 	viewer.reset();
 

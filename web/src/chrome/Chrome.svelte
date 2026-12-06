@@ -2,8 +2,10 @@
 
 <script lang="ts">
 	import type { UiData } from "../lib/wire-types";
+	import { onMount } from "svelte";
 	import { newSidebarMode } from "./sidebarmode.svelte";
 	import { newOptionsRegistry } from "./options-registry.svelte";
+	import { drainChromeOptions } from "./adapter";
 	import Sidebar from "./Sidebar.svelte";
 	import Topbar from "./Topbar.svelte";
 	import "./chrome.css";
@@ -17,6 +19,10 @@
 	const machine = newSidebarMode();
 	const registry = newOptionsRegistry();
 	const mode = $derived(machine.mode());
+
+	onMount(() => {
+		drainChromeOptions(registry);
+	});
 </script>
 
 <div class="chrome-shell chrome-mode-{mode}" class:chrome-coarse={machine.coarse()}>

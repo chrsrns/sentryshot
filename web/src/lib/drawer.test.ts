@@ -212,6 +212,23 @@ describe("drawer", () => {
 		expect(calls).toBe(1);
 	});
 
+	it("shape-clone discrimination: cloned own-shape above pops first, own entry second", async () => {
+		// Hash assignment navigation (recordings setHashParam) clones the
+		// current state into the new entry — including the drawer's own
+		// shape. Outcome contract: no dead end, no resurrection; the clone
+		// costs exactly one extra Back before the drawer entry is consumed.
+		const d = newDrawer(panel());
+		d.open();
+		// Simulate hash-assignment clone: identical shape pushed above.
+		history.pushState({ ...(history.state as object) }, "", "#monitors=m1");
+		history.back(); // pops the clone, lands on true own shape
+		await tick();
+		expect(d.isOpen()).toBe(true);
+		history.back(); // consumes the own entry
+		await tick();
+		expect(d.isOpen()).toBe(false);
+	});
+
 	it("cohabitation: foreign machine entry below survives drawer cycle unpolluted", async () => {
 		// Simulates narrowhistory having pushed its own session entry: the
 		// drawer opens above it, cycles, and the foreign shape below must be

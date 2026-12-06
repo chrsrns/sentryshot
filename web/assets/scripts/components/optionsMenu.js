@@ -86,40 +86,50 @@ function newOptionsMenuBtn(onClick, icon) {
  * @typedef {Object.<string, Monitor>} Monitors
  */
 
-const newOptionsBtn = {
-	/** @param {GridSizeContent} content */
-	gridSize(content) {
-		const getGridSize = () => {
-			const saved = localStorage.getItem("gridsize");
-			if (saved) {
-				return Number(saved);
-			}
-			return Number(
-				getComputedStyle(document.documentElement)
-					.getPropertyValue("--gridsize")
-					.trim(),
-			);
-		};
-		/** @param {number} size */
-		const setGridSize = (size) => {
-			localStorage.setItem("gridsize", String(size));
-			document.documentElement.style.setProperty("--gridsize", String(size));
-		};
-
-		const $plus = newOptionsMenuBtn(() => {
+/**
+ * Grid-size ops — single behavior source shared by the legacy buttons and
+ * the chrome adapter registration. Plus means fewer larger tiles.
+ *
+ * @param {GridSizeContent} content
+ */
+function newGridSizeOps(content) {
+	const getGridSize = () => {
+		const saved = localStorage.getItem("gridsize");
+		if (saved) {
+			return Number(saved);
+		}
+		return Number(
+			getComputedStyle(document.documentElement)
+				.getPropertyValue("--gridsize")
+				.trim(),
+		);
+	};
+	/** @param {number} size */
+	const setGridSize = (size) => {
+		localStorage.setItem("gridsize", String(size));
+		document.documentElement.style.setProperty("--gridsize", String(size));
+	};
+	setGridSize(getGridSize());
+	return {
+		larger() {
 			if (getGridSize() !== 1) {
 				setGridSize(getGridSize() - 1);
 				content.reset();
 			}
-		}, "assets/icons/feather/plus.svg");
-
-		const $minus = newOptionsMenuBtn(() => {
+		},
+		smaller() {
 			setGridSize(getGridSize() + 1);
 			content.reset();
-		}, "assets/icons/feather/minus.svg");
+		},
+	};
+}
 
-		setGridSize(getGridSize());
-
+const newOptionsBtn = {
+	/** @param {GridSizeContent} content */
+	gridSize(content) {
+		const ops = newGridSizeOps(content);
+		const $plus = newOptionsMenuBtn(ops.larger, "assets/icons/feather/plus.svg");
+		const $minus = newOptionsMenuBtn(ops.smaller, "assets/icons/feather/minus.svg");
 		return [$plus, $minus];
 	},
 	/**
@@ -781,6 +791,128 @@ function pad(n) {
 	return n < 10 ? `0${n}` : String(n);
 }
 
+// ==== chrome options bridge adapter ====
+//
+// The adapter module owns the bridge object — created at import time so
+// registrations never throw even when the chrome bundle is absent or not
+// yet mounted (silent degrade: items sit in the queue harmlessly). The
+// chrome drains the queue on mount and rewires register/update to write
+// through live.
+
+/**
+ * @typedef {Object} ChromeOptionsItem
+ * @property {string} page
+ * @property {string} id
+ * @property {"action"|"select"|"popover"} kind
+ * @property {string} icon
+ * @property {string} label
+ * @property {string=} state
+ * @property {() => void=} onAction
+ * @property {{value: string, label: string}[]=} options
+ * @property {(value: string) => void=} onSelect
+ * @property {HTMLElement=} panel
+ */
+
+function ensureChromeBridge() {
+	if (!window.chromeOptions) {
+		/** @type {ChromeOptionsItem[]} */
+		const queue = [];
+		window.chromeOptions = {
+			queue,
+			registered: false,
+			/** @param {ChromeOptionsItem} item */
+			register(item) {
+				queue.push(item);
+			},
+			/**
+			 * @param {string} id
+			 * @param {Partial<ChromeOptionsItem>} patch
+			 */
+			update(id, patch) {
+				for (const it of queue) {
+					if (it.id === id) Object.assign(it, patch);
+				}
+			},
+		};
+	}
+	return window.chromeOptions;
+}
+ensureChromeBridge();
+
+/**
+ * Register a typed item with the svelte chrome options menu. Pre-mount
+ * items queue; post-drain they write through live.
+ *
+ * @param {ChromeOptionsItem} item
+ */
+function chromeRegister(item) {
+	ensureChromeBridge().register(item);
+}
+
+/**
+ * @param {string} id
+ * @param {Partial<ChromeOptionsItem>} patch
+ */
+function chromeUpdate(id, patch) {
+	ensureChromeBridge().update(id, patch);
+}
+
+/**
+ * Grid-size pair as chrome items.
+ *
+ * @param {string} page
+ * @param {GridSizeContent} content
+ */
+function chromeRegisterGridSize(page, content) {
+	const ops = newGridSizeOps(content);
+	chromeRegister({
+		page,
+		id: "grid-larger",
+		kind: "action",
+		icon: "plus",
+		label: "Larger tiles",
+		onAction: ops.larger,
+	});
+	chromeRegister({
+		page,
+		id: "grid-smaller",
+		kind: "action",
+		icon: "minus",
+		label: "Smaller tiles",
+		onAction: ops.smaller,
+	});
+}
+
+/**
+ * Group picker as a chrome select item. Writes the same `group` alias the
+ * legacy picker persists.
+ *
+ * @param {string} page
+ * @param {MonitorGroups} monitorGroups
+ * @param {SelectMonitorContent} content
+ */
+function chromeRegisterGroups(page, monitorGroups, content) {
+	const options = Object.values(monitorGroups)
+		.sort((a, b) => (a.name > b.name ? 1 : -1))
+		.map((g) => ({ value: g.id, label: g.name }));
+	chromeRegister({
+		page,
+		id: "group-picker",
+		kind: "select",
+		icon: "group",
+		label: "Group",
+		state: localStorage.getItem("group") || undefined,
+		options,
+		/** @param {string} selected */
+		onSelect(selected) {
+			localStorage.setItem("group", selected);
+			chromeUpdate("group-picker", { state: selected });
+			content.setMonitors(monitorGroups[selected].monitors);
+			content.reset();
+		},
+	});
+}
+
 export {
 	newOptionsMenu,
 	newOptionsBtn,
@@ -788,4 +920,9 @@ export {
 	newSelectOne,
 	newSelectMonitor,
 	newDatePicker,
+	ensureChromeBridge,
+	chromeRegister,
+	chromeUpdate,
+	chromeRegisterGridSize,
+	chromeRegisterGroups,
 };
