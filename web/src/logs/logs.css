@@ -163,3 +163,9 @@
 .filter-clear:hover {
 	background: var(--color3);
 }
+
+/* Legacy global style.css forces span{display:block} lane-wide — log
+   entries are inline text runs, restore inline layout. */
+.log-entry span {
+	display: inline;
+}
