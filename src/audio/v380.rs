@@ -534,7 +534,8 @@ pub fn derive_xaddr(main_stream: &str, onvif_addr: &str) -> Option<String> {
 
 /// `chNN` channel index from an RTSP path — the `NN` in `chNN_M`
 /// (V279), `0` on absence ∨ parse-fail. The last `ch<digits>`
-/// run wins; feeds `301`@8, `377`@12, ∀ `8449`/`180` fields.
+/// run wins; feeds `301`@8, `377`@12, the `8449` keepalive field.
+/// `180` talk headers carry no channel field.
 #[must_use]
 pub fn channel_from_path(path: &str) -> u32 {
     let mut found = 0_u32;
