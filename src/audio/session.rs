@@ -41,10 +41,37 @@ const REQUIRE: &str = "www.onvif.org/ver20/backchannel";
 const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// 20 ms of 8 kHz mono PCM.
 const FRAME_SAMPLES: usize = 160;
-/// Talk queue bound — ~400 ms of audio (V258 drop-oldest); sized
+/// Talk queue bound — 400 ms of 8 kHz audio (V258 drop-oldest); sized
 /// over the worst-case client capture burst (a 256 ms callback
 /// lands ~13×20 ms frames at once).
-const TALK_QUEUE: usize = 20;
+const TALK_QUEUE_SAMPLES: usize = 3200;
+
+/// Push talk PCM under a duration bound. Chunk count alone is ⊥ a
+/// latency bound because WS clients control chunk size; excess age
+/// drops oldest-first, including the oldest tail of an oversized
+/// incoming chunk.
+fn push_talk_chunk(q: &mut VecDeque<PcmChunk>, pcm: &[i16]) {
+    if pcm.is_empty() {
+        return;
+    }
+    let newest_start = pcm.len().saturating_sub(TALK_QUEUE_SAMPLES);
+    let incoming = &pcm[newest_start..];
+    let mut excess = (q.iter().map(Vec::len).sum::<usize>() + incoming.len())
+        .saturating_sub(TALK_QUEUE_SAMPLES);
+    while excess > 0 {
+        let Some(oldest) = q.front_mut() else {
+            break;
+        };
+        if oldest.len() <= excess {
+            excess -= oldest.len();
+            q.pop_front();
+        } else {
+            oldest.drain(..excess);
+            excess = 0;
+        }
+    }
+    q.push_back(incoming.to_vec());
+}
 /// Listen broadcast depth.
 const PCM_BROADCAST: usize = 16;
 
@@ -1129,7 +1156,9 @@ impl RtspSession {
             })
             .map(|(codec, out)| {
                 let t = Arc::new(TalkShared {
-                    queue: Mutex::new(VecDeque::with_capacity(TALK_QUEUE)),
+                    queue: Mutex::new(VecDeque::with_capacity(
+                        TALK_QUEUE_SAMPLES / FRAME_SAMPLES,
+                    )),
                     notify: Notify::new(),
                     codec,
                     out,
@@ -1373,10 +1402,7 @@ impl AudioSession for RtspSession {
             return Err(Error::Protocol("talker unclaimed".into()));
         }
         let mut q = t.queue.lock().await;
-        while q.len() >= TALK_QUEUE {
-            q.pop_front(); // drop-oldest
-        }
-        q.push_back(pcm.to_vec());
+        push_talk_chunk(&mut q, pcm);
         t.notify.notify_one();
         Ok(())
     }
@@ -2246,6 +2272,42 @@ mod tests {
             }
         });
         (port, got, task)
+    }
+
+    #[test]
+    fn talk_queue_bounds_samples_not_chunks() {
+        let mut q = VecDeque::new();
+        for _ in 0..20 {
+            push_talk_chunk(&mut q, &[1_i16; 320]);
+        }
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert!(total <= TALK_QUEUE_SAMPLES);
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+
+        push_talk_chunk(&mut q, &[2_i16; TALK_QUEUE_SAMPLES]);
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+        assert_eq!(q.len(), 1);
+
+        push_talk_chunk(&mut q, &[3_i16; TALK_QUEUE_SAMPLES + 160]);
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+        assert_eq!(q.len(), 1);
+        assert!(q[0].iter().all(|sample| *sample == 3));
+
+        q.clear();
+        push_talk_chunk(&mut q, &[4_i16; TALK_QUEUE_SAMPLES]);
+        push_talk_chunk(&mut q, &[5_i16; 160]);
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0].len(), TALK_QUEUE_SAMPLES - 160);
+        assert!(q[0].iter().all(|sample| *sample == 4));
+        assert!(q[1].iter().all(|sample| *sample == 5));
+
+        q.clear();
+        push_talk_chunk(&mut q, &[]);
+        assert!(q.is_empty());
     }
 
     #[tokio::test]
