@@ -1270,7 +1270,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[tokio::test]
     async fn test_detectors_handler_serves_snapshot() {
         let detectors = std::sync::Arc::new(serde_json::json!({"cpu": {"width": 300}}));
         let resp = detectors_handler(State(detectors)).await;
