@@ -282,13 +282,15 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		}
 		if (talkBtn !== undefined && talkWrap !== undefined) {
 			const marked = marks.has("talk");
-			const held = marked || talkBusy;
-			talkBtn.disabled = held;
-			talkBtn.classList.toggle("ptz-unsupported", held);
+			const insecure = !window.isSecureContext;
+			talkBtn.disabled = marked || talkBusy || insecure;
+			talkBtn.classList.toggle("ptz-unsupported", marked || talkBusy);
 			if (marked) {
 				talkWrap.setAttribute("title", UNSUPPORTED_TITLE);
 			} else if (talkBusy) {
 				talkWrap.setAttribute("title", "another session is talking");
+			} else if (insecure) {
+				talkWrap.setAttribute("title", "requires a secure context");
 			} else {
 				clearWrapTitle(talkWrap);
 			}
@@ -393,7 +395,7 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	};
 
 	const talkStart = async (pointerId) => {
-		if (talking || capturePending || talkStarting) {
+		if (!window.isSecureContext || talking || capturePending || talkStarting) {
 			return;
 		}
 		const attempt = ++talkEpoch;
@@ -540,8 +542,8 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
  */
 export function applyAudioMarks(root, unsupported) {
 	const marks = new Set(unsupported);
-	/** @param {Element|null} el @param {boolean} marked */
-	const set = (el, marked) => {
+	/** @param {Element|null} el @param {boolean} marked @param {boolean} insecure */
+	const set = (el, marked, insecure) => {
 		if (el === null) {
 			return;
 		}
@@ -553,6 +555,13 @@ export function applyAudioMarks(root, unsupported) {
 			// @ts-ignore
 			el.disabled = true;
 			el.classList.add("ptz-unsupported");
+		} else if (insecure) {
+			if (wrap !== null) {
+				wrap.setAttribute("title", "requires a secure context");
+			}
+			// @ts-ignore
+			el.disabled = true;
+			el.classList.remove("ptz-unsupported");
 		} else {
 			if (wrap !== null) {
 				clearWrapTitle(wrap);
@@ -562,8 +571,8 @@ export function applyAudioMarks(root, unsupported) {
 			el.classList.remove("ptz-unsupported");
 		}
 	};
-	set(root.querySelector(".js-audio-listen"), marks.has("listen"));
-	set(root.querySelector(".js-audio-talk"), marks.has("talk"));
+	set(root.querySelector(".js-audio-listen"), marks.has("listen"), false);
+	set(root.querySelector(".js-audio-talk"), marks.has("talk"), !window.isSecureContext);
 }
 
 const iconSpeakerPath = "assets/icons/feather/volume-2.svg";

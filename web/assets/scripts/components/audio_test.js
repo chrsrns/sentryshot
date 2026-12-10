@@ -74,6 +74,10 @@ beforeEach(() => {
 	uidReset();
 	MockWebSocket.instances = [];
 	localStorage.clear();
+	Object.defineProperty(window, "isSecureContext", {
+		value: true,
+		configurable: true,
+	});
 	// @ts-ignore
 	global.WebSocket = MockWebSocket;
 });
@@ -620,6 +624,70 @@ describe("live audio cluster", () => {
 		expect(talkWrap.getAttribute("title")).toBe("hold to talk");
 		expect(listenWrap.getAttribute("title")).toBe("listen");
 	});
+	test("insecure context survives unmarked audio marks", () => {
+		Object.defineProperty(window, "isSecureContext", {
+			value: false,
+			configurable: true,
+		});
+		const { elem } = newLiveAudio("csrf", "m1");
+		const talk = /** @type {HTMLButtonElement} */ (
+			elem.querySelector(".js-audio-talk")
+		);
+		const wrap = /** @type {HTMLElement} */ (
+			elem.querySelector(".js-audio-talk-wrap")
+		);
+		expect(talk.disabled).toBe(true);
+		expect(wrap.getAttribute("title")).toBe("requires a secure context");
+		applyAudioMarks(elem, ["talk"]);
+		expect(talk.classList.contains("ptz-unsupported")).toBe(true);
+		applyAudioMarks(elem, []);
+		expect(talk.disabled).toBe(true);
+		expect(talk.classList.contains("ptz-unsupported")).toBe(false);
+		expect(wrap.getAttribute("title")).toBe("requires a secure context");
+	});
+
+	test("insecure context survives caps refresh and blocks talk start", async () => {
+		Object.defineProperty(window, "isSecureContext", {
+			value: false,
+			configurable: true,
+		});
+		mkFetchToken();
+		const err = mkErrorElem();
+		const c = newAudioController("csrf", () => "m1", err);
+		const root = mkRoot();
+		c.bindListen(root);
+		c.bindTalk(root);
+		const talk = /** @type {HTMLButtonElement} */ (
+			root.querySelector(".js-audio-talk")
+		);
+		const wrap = /** @type {HTMLElement} */ (
+			root.querySelector(".js-audio-talk-wrap")
+		);
+		const listenPromise = c.listenToggle();
+		await new Promise((resolve) => {
+			setTimeout(resolve, 0);
+		});
+		const ws = MockWebSocket.instances[0];
+		ws.open();
+		await listenPromise;
+		ws.receiveText({
+			type: "caps",
+			listen: true,
+			talk: true,
+			talkFree: true,
+			unsupported: [],
+		});
+		expect(talk.disabled).toBe(true);
+		expect(wrap.getAttribute("title")).toBe("requires a secure context");
+		talk.dispatchEvent(
+			Object.assign(new Event("pointerdown"), { button: 0, pointerId: 1 }),
+		);
+		await new Promise((resolve) => {
+			setTimeout(resolve, 0);
+		});
+		expect(MockWebSocket.instances).toHaveLength(1); // listen socket only
+	});
+
 	test("marked title clears back to the data-hint", () => {
 		const { elem, controller } = newLiveAudio("csrf", "m1");
 		const wrap = /** @type {HTMLElement} */ (
