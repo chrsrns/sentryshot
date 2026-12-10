@@ -3754,6 +3754,485 @@ mod tests {
         sess.close().await;
     }
 
+    /// Inputs for the unified live V380 verification probe. Secrets
+    /// stay in memory only; evidence records never include user/pass
+    /// or creds-bearing URLs.
+    struct LiveProbeInput {
+        host: String,
+        /// Configured/env device id. `None` triggers the production
+        /// ONVIF low-serial derivation inside the evidence-bearing run.
+        device_id: Option<u32>,
+        /// Settle-ordered username candidates; names stay out of evidence.
+        users: Vec<String>,
+        /// RTSP username used for the ONVIF derivation only.
+        rtsp_user: String,
+        pass: String,
+        channel: u32,
+        unit: String,
+        /// RTSP main URL used only for host/ONVIF endpoint derivation.
+        main_stream: String,
+        onvif_addr: String,
+    }
+
+    fn probe_json_id(v: &serde_json::Value) -> Option<u32> {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .or_else(|| v.as_str()?.parse().ok())
+    }
+
+    /// Resolve probe inputs from `V380_PROBE_CONFIG` plus explicit
+    /// `V380_LIVE_*` overrides. The config file is parsed locally; no
+    /// secret value is printed or written to evidence. Missing V380
+    /// identity keys are not setup failures: the probe uses the same
+    /// ONVIF derivation + username settle order as production.
+    fn resolve_live_probe_input() -> Result<LiveProbeInput, String> {
+        let env_user = std::env::var("V380_LIVE_USER").ok();
+        let mut host = std::env::var("V380_LIVE_HOST").ok();
+        let mut device_id = std::env::var("V380_LIVE_DEVID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let mut pass = std::env::var("V380_LIVE_PASS").ok();
+        let mut channel = std::env::var("V380_LIVE_CH")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let mut unit = std::env::var("V380_LIVE_UNIT").ok();
+        let mut cfg_user: Option<String> = None;
+        let mut rtsp_user = String::new();
+        let mut main_stream = String::new();
+        let mut onvif_addr = String::new();
+
+        if let Ok(path) = std::env::var("V380_PROBE_CONFIG") {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("probe config unreadable: {e}"))?;
+            let cfg: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("probe config json: {e}"))?;
+            if unit.is_none() {
+                unit = std::path::Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned);
+            }
+            if let Some(main) = cfg
+                .get("sourcertsp")
+                .and_then(|v| v.get("mainStream"))
+                .and_then(serde_json::Value::as_str)
+            {
+                main_stream = main.to_owned();
+                let url = url::Url::parse(main)
+                    .map_err(|e| format!("probe config rtsp url: {e}"))?;
+                if host.is_none() {
+                    host = url.host_str().map(str::to_owned);
+                }
+                if pass.is_none() {
+                    pass = url.password().filter(|p| !p.is_empty()).map(str::to_owned);
+                }
+                rtsp_user = url.username().to_owned();
+                cfg_user = cfg
+                    .get("audio")
+                    .and_then(|a| a.get("v380User"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                if channel.is_none() {
+                    channel = Some(crate::v380::channel_from_path(url.path()));
+                }
+            }
+            if device_id.is_none() {
+                device_id = cfg
+                    .get("audio")
+                    .and_then(|a| a.get("v380DeviceId"))
+                    .and_then(probe_json_id);
+            }
+            if let Some(addr) = cfg
+                .get("ptz")
+                .and_then(|v| v.get("onvifAddr"))
+                .and_then(serde_json::Value::as_str)
+            {
+                onvif_addr = addr.to_owned();
+            }
+        }
+
+        if main_stream.is_empty() {
+            if let Some(h) = host.as_deref() {
+                main_stream = format!("rtsp://{h}/");
+            }
+        }
+        let missing = [
+            host.is_none().then_some("host"),
+            pass.is_none().then_some("password"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(format!("missing probe input: {}", missing.join(",")));
+        }
+        let users = if let Some(u) = env_user {
+            vec![u]
+        } else {
+            crate::v380::username_candidates(cfg_user.as_deref(), &rtsp_user)
+        };
+        if users.is_empty() {
+            return Err("missing probe input: user candidate".to_owned());
+        }
+        Ok(LiveProbeInput {
+            host: host.expect("checked"),
+            device_id,
+            users,
+            rtsp_user,
+            pass: pass.expect("checked"),
+            channel: channel.unwrap_or(0),
+            unit: unit.unwrap_or_else(|| "env".to_owned()),
+            main_stream,
+            onvif_addr,
+        })
+    }
+
+    fn probe_evidence_base(input: &LiveProbeInput) -> serde_json::Value {
+        serde_json::json!({
+            "tsUnix": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            "unit": input.unit,
+            "host": input.host,
+            "deviceId": input.device_id,
+            "channel": input.channel,
+            "outcome": "pass",
+            "classification": "pass",
+            "stages": {},
+        })
+    }
+
+    fn probe_fail(
+        mut ev: serde_json::Value,
+        stage: &str,
+        classification: &str,
+        error: impl std::fmt::Display,
+    ) -> serde_json::Value {
+        ev["outcome"] = serde_json::json!("fail");
+        ev["classification"] = serde_json::json!(classification);
+        ev["errorStage"] = serde_json::json!(stage);
+        ev["error"] = serde_json::json!(error.to_string());
+        ev
+    }
+
+    fn append_probe_evidence(ev: &serde_json::Value) -> Result<(), String> {
+        let path = std::env::var("V380_EVIDENCE_PATH")
+            .unwrap_or_else(|_| "target/v380-probe-evidence.jsonl".to_owned());
+        let path = std::path::PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("evidence dir: {e}"))?;
+            }
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("evidence open: {e}"))?;
+        use std::io::Write as _;
+        writeln!(f, "{ev}").map_err(|e| format!("evidence write: {e}"))
+    }
+
+    /// Full pre-31 duplex probe: login/caps, lazy listen claim plus
+    /// media/keepalive evidence, lazy talk claim plus deterministic
+    /// frame sends, release, and one re-claim. Evidence objects contain
+    /// protocol facts only — never credentials.
+    #[allow(clippy::too_many_lines)]
+    async fn run_live_full_probe(input: LiveProbeInput) -> serde_json::Value {
+        let mut ev = probe_evidence_base(&input);
+        macro_rules! fail {
+            ($stage:expr, $class:expr, $err:expr) => {
+                return probe_fail(ev, $stage, $class, $err)
+            };
+        }
+
+        let device_id = if let Some(id) = input.device_id {
+            ev["stages"]["deriveDeviceId"] = serde_json::json!({
+                "attempted": false,
+                "source": "configured",
+            });
+            id
+        } else {
+            let Some(xaddr) = crate::v380::derive_xaddr(&input.main_stream, &input.onvif_addr)
+            else {
+                ev["stages"]["deriveDeviceId"] = serde_json::json!({
+                    "attempted": true,
+                    "derived": false,
+                    "reason": "no xaddr",
+                });
+                fail!("derive-device-id", "unreachable", "no ONVIF endpoint");
+            };
+            let creds = (!input.rtsp_user.is_empty())
+                .then_some((input.rtsp_user.as_str(), input.pass.as_str()));
+            let soap = onvif::SoapClient::new();
+            let derived = crate::v380::derive_device_id(
+                &soap,
+                &xaddr,
+                creds,
+                Duration::from_secs(3),
+            )
+            .await;
+            ev["stages"]["deriveDeviceId"] = serde_json::json!({
+                "attempted": true,
+                "derived": derived.is_some(),
+            });
+            let Some(id) = derived else {
+                fail!("derive-device-id", "unreachable", "ONVIF serial derivation failed");
+            };
+            id
+        };
+        ev["deviceId"] = serde_json::json!(device_id);
+        ev["userCandidateCount"] = serde_json::json!(input.users.len());
+
+        let (login_conn, user, login) = match crate::v380::V380Conn::login_viable(
+            &input.host,
+            device_id,
+            &input.users,
+            &input.pass,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                let class = if e.to_string().contains("non-1168") {
+                    "protocol"
+                } else {
+                    "unreachable"
+                };
+                fail!("login", class, e);
+            }
+        };
+        ev["stages"]["login"] = serde_json::json!({
+            "result": login.result,
+            "version": login.version,
+            "nChannels": login.n_channels,
+            "nAudioPri": login.n_audio_pri,
+            "nVideoPri": login.n_video_pri,
+            "nSpeaker": login.n_speaker,
+            "recDevId": login.rec_dev_id,
+            "domainPresent": !login.domain.is_empty(),
+        });
+        if login.result != crate::v380::login_result::OK {
+            fail!("login", "auth", format!("login result {}", login.result));
+        }
+        if login.version >= 31 {
+            fail!(
+                "login",
+                "protocol",
+                format!("version {} outside pre-31 lane", login.version)
+            );
+        }
+        drop(login_conn);
+
+        let claim = V380Claim {
+            host: input.host.clone(),
+            device_id,
+            user,
+            pass: input.pass.clone(),
+            channel: input.channel,
+            version: login.version,
+        };
+
+        let (mut rd, mut wr) = match LazyV380Stream::claim(&claim).await {
+            Ok(v) => v,
+            Err(e) => fail!("listen-claim", "protocol", e),
+        };
+        let mut listen = serde_json::json!({
+            "claimed": true,
+            "keepaliveSent": 0,
+            "keepaliveErrors": 0,
+            "fragmentTypes": {},
+            "audioFrames": 0,
+            "nonzeroFrames": 0,
+            "nonzeroBytes": 0,
+            "predictorChecked": 0,
+            "predictorOk": 0,
+        });
+        if wr.keepalive_stream(input.channel, true).await.is_err() {
+            listen["keepaliveErrors"] = serde_json::json!(1);
+        } else {
+            listen["keepaliveSent"] = serde_json::json!(1);
+        }
+        let deadline = tokio::time::sleep(Duration::from_secs(6));
+        tokio::pin!(deadline);
+        let mut keepalive_tick = tokio::time::interval(Duration::from_millis(2_500));
+        keepalive_tick.tick().await;
+        let mut pending = Vec::<u8>::new();
+        let mut read_error: Option<String> = None;
+        loop {
+            tokio::select! {
+                () = &mut deadline => break,
+                _ = keepalive_tick.tick() => {
+                    if wr.keepalive_stream(input.channel, true).await.is_err() {
+                        listen["keepaliveErrors"] = serde_json::json!(
+                            listen["keepaliveErrors"].as_u64().unwrap_or(0) + 1
+                        );
+                    } else {
+                        listen["keepaliveSent"] = serde_json::json!(
+                            listen["keepaliveSent"].as_u64().unwrap_or(0) + 1
+                        );
+                    }
+                }
+                frag = rd.next_fragment() => {
+                    match frag {
+                        Ok(frag) => {
+                            let key = frag.type_.to_string();
+                            let types = listen["fragmentTypes"].as_object_mut().expect("types object");
+                            let n = types.get(&key).and_then(serde_json::Value::as_u64).unwrap_or(0) + 1;
+                            types.insert(key, serde_json::json!(n));
+                            if frag.type_ == crate::v380::AUDIO_TYPE_IMA {
+                                if frag.index == 0 {
+                                    pending.clear();
+                                }
+                                pending.extend_from_slice(&frag.payload);
+                                if frag.index + 1 == frag.total {
+                                    let frame = std::mem::take(&mut pending);
+                                    let nz = frame
+                                        .iter()
+                                        .skip(crate::v380::AUDIO_FRAME_INNER_HDR)
+                                        .filter(|&&b| b != 0)
+                                        .count() as u64;
+                                    listen["audioFrames"] = serde_json::json!(
+                                        listen["audioFrames"].as_u64().unwrap_or(0) + 1
+                                    );
+                                    listen["nonzeroBytes"] = serde_json::json!(
+                                        listen["nonzeroBytes"].as_u64().unwrap_or(0) + nz
+                                    );
+                                    if nz > 0 {
+                                        listen["nonzeroFrames"] = serde_json::json!(
+                                            listen["nonzeroFrames"].as_u64().unwrap_or(0) + 1
+                                        );
+                                    }
+                                    if frame.len() >= crate::v380::AUDIO_FRAME_INNER_HDR + crate::v380::IMA_BLOCK_BYTES {
+                                        let hdr = crate::v380::AUDIO_FRAME_INNER_HDR;
+                                        let block: &[u8; crate::v380::IMA_BLOCK_BYTES] = frame[hdr..hdr + crate::v380::IMA_BLOCK_BYTES]
+                                            .try_into()
+                                            .expect("block-sized slice");
+                                        let pcm = crate::v380::ima_decode_block(block);
+                                        let peak = pcm.iter().map(|s| s.abs()).max().unwrap_or(0);
+                                        listen["predictorChecked"] = serde_json::json!(
+                                            listen["predictorChecked"].as_u64().unwrap_or(0) + 1
+                                        );
+                                        if block[2] <= 88 {
+                                            listen["predictorOk"] = serde_json::json!(
+                                                listen["predictorOk"].as_u64().unwrap_or(0) + 1
+                                            );
+                                        }
+                                        listen["lastPeak"] = serde_json::json!(peak);
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            read_error = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if wr.keepalive_stream(input.channel, false).await.is_ok() {
+            listen["keepaliveSent"] =
+                serde_json::json!(listen["keepaliveSent"].as_u64().unwrap_or(0) + 1);
+        }
+        if let Some(e) = read_error {
+            listen["readError"] = serde_json::json!(e);
+        }
+        drop(wr);
+        drop(rd);
+        ev["stages"]["listen"] = listen.clone();
+        let audio_frames = listen["audioFrames"].as_u64().unwrap_or(0);
+        if audio_frames == 0 {
+            fail!(
+                "listen-media",
+                "media-absence",
+                "no type-22 IMA frames decoded"
+            );
+        }
+        let predictor_checked = listen["predictorChecked"].as_u64().unwrap_or(0);
+        if predictor_checked > 0 && listen["predictorOk"].as_u64().unwrap_or(0) < predictor_checked
+        {
+            fail!("listen-decode", "protocol", "IMA predictor sanity failed");
+        }
+
+        let mut talk = serde_json::json!({
+            "claimed": false,
+            "framesSent": 0,
+            "pacedMs": 63,
+            "keepalive188Sent": false,
+            "sendError": serde_json::Value::Null,
+            "released": false,
+            "reclaimOk": false,
+        });
+        let mut talk_conn = match LazyV380::claim(&claim).await {
+            Ok(c) => c,
+            Err(e) => {
+                ev["stages"]["talk"] = talk;
+                fail!("talk-claim", "protocol", e);
+            }
+        };
+        talk["claimed"] = serde_json::json!(true);
+        let mut enc = crate::v380::ImaEncoder::new();
+        let pcm: Vec<i16> = (0..crate::v380::IMA_BLOCK_SAMPLES)
+            .map(|i| ((i % 41) as i16 - 20) * 20)
+            .collect();
+        let mut talk_send_error: Option<String> = None;
+        for seq in 0..16_u8 {
+            if let Err(e) = talk_conn
+                .send_talk_block(&enc.encode_block(&pcm), seq)
+                .await
+            {
+                talk_send_error = Some(e.to_string());
+                break;
+            }
+            talk["framesSent"] = serde_json::json!(seq + 1);
+            tokio::time::sleep(Duration::from_millis(63)).await;
+        }
+        if let Some(e) = talk_send_error {
+            talk["sendError"] = serde_json::json!(e);
+        }
+        drop(talk_conn);
+        talk["released"] = serde_json::json!(true);
+        let reclaim = LazyV380::claim(&claim).await;
+        talk["reclaimOk"] = serde_json::json!(reclaim.is_ok());
+        drop(reclaim);
+        ev["stages"]["talk"] = talk.clone();
+        if talk["sendError"].is_string() {
+            fail!(
+                "talk-send",
+                "protocol",
+                talk["sendError"].as_str().unwrap_or("send error")
+            );
+        }
+        if !talk["reclaimOk"].as_bool().unwrap_or(false) {
+            fail!("teardown-reclaim", "protocol", "talk slot re-claim failed");
+        }
+        ev["stages"]["teardown"] = serde_json::json!({
+            "listenClosed": true,
+            "talkClosed": true,
+            "reclaimProved": true,
+        });
+        ev
+    }
+
+    /// Unified committed live verification harness. Run one unit per
+    /// invocation, either with `V380_PROBE_CONFIG=<monitor json>` or
+    /// explicit `V380_LIVE_*` env. `V380_EVIDENCE_PATH` chooses the
+    /// JSONL artifact. The test appends evidence before asserting.
+    #[tokio::test]
+    #[ignore = "needs a live V380 camera on :8800"]
+    async fn v380_live_full_probe() {
+        let input = resolve_live_probe_input().expect("probe input");
+        let evidence = run_live_full_probe(input).await;
+        append_probe_evidence(&evidence).expect("append evidence");
+        assert_eq!(
+            evidence["outcome"],
+            serde_json::json!("pass"),
+            "live V380 probe failed: {evidence}"
+        );
+    }
+
     /// Live listen probe (R77's inner-header `?`) — run against a
     /// real V380 unit:
     /// `V380_LIVE_HOST=<ip> V380_LIVE_USER=Admin V380_LIVE_PASS=<pw>
