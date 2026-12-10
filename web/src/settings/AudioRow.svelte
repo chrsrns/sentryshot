@@ -302,7 +302,7 @@
 	}
 
 	onDestroy(() => {
-		stopCapture();
+		talkEnd();
 		ws?.close();
 		void playbackCtx?.close().catch(() => {});
 	});

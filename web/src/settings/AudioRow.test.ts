@@ -101,13 +101,13 @@ function mockMedia() {
 }
 
 async function reachTalking() {
-	render(AudioRow, { props: { monitorId: "m1" } });
+	const view = render(AudioRow, { props: { monitorId: "m1" } });
 	const btn = screen.getByText("hold to talk");
 	await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 	await waitFor(() => expect(btn.classList.contains("talking")).toBe(true));
 	const sock = MockSocket.instances.at(-1);
 	if (!sock) throw new Error("no socket");
-	return { btn, sock };
+	return { btn, sock, unmount: view.unmount };
 }
 
 describe("audio ctrl frames", () => {
@@ -357,6 +357,12 @@ describe("ghost talk unwind", () => {
 		second.resolveGum();
 		await flushMicrotasks();
 		expect(second.track.stop).toHaveBeenCalled();
+	});
+
+	it("unmount emits talk-end before closing the socket", async () => {
+		const { sock, unmount } = await reachTalking();
+		unmount!();
+		expect(ctrlSent(sock!, "talk-end")).toHaveLength(1);
 	});
 
 	it("busy mark clears on websocket close and error", async () => {
