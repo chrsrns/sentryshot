@@ -165,3 +165,26 @@ describe("validation error summary", () => {
 		expect(scrolls).toEqual(["scrolled"]);
 	});
 });
+
+describe("audio command row exposure", () => {
+	it("unsaved audio enable toggle does not render audio command row", async () => {
+		seed(monitor());
+		render(MonitorForm, { props: { monitorId: "m1", ondeleted: () => {} } });
+		await fireEvent.click(screen.getByRole("button", { name: /audio/i }));
+		expect(screen.queryByText("hold to talk")).toBeNull();
+		const audioSection = screen.getByRole("button", { name: /audio/i }).closest("section");
+		const enable = audioSection?.querySelector('input[type="checkbox"]');
+		if (!enable) throw new Error("audio enable checkbox missing");
+		await fireEvent.click(enable);
+		expect(screen.queryByText("hold to talk")).toBeNull();
+	});
+
+	it("persisted enabled audio renders audio command row", async () => {
+		const m = monitor();
+		m.audio = { enable: true };
+		seed(m);
+		render(MonitorForm, { props: { monitorId: "m1", ondeleted: () => {} } });
+		await fireEvent.click(screen.getByRole("button", { name: /audio/i }));
+		expect(screen.getByText("hold to talk")).toBeTruthy();
+	});
+});

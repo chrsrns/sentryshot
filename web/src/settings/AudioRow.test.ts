@@ -4,6 +4,7 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/svelte";
 import AudioRow from "./AudioRow.svelte";
+import { monitorsStore } from "../lib/state/stores.svelte";
 
 // Minimal media/websocket seam: enough for the component to reach the
 // talking state, then ctrl frames are injected through the socket mock.
@@ -44,6 +45,10 @@ class MockSocket {
 }
 
 function mockMedia() {
+	Object.defineProperty(window, "isSecureContext", {
+		configurable: true,
+		value: true,
+	});
 	const track = { stop: vi.fn() };
 	const stream = { getTracks: () => [track] };
 	Object.defineProperty(navigator, "mediaDevices", {
@@ -106,7 +111,9 @@ describe("audio ctrl frames", () => {
 		sock!.ctrl({ type: "busy", command: "talk-start" });
 		await waitFor(() => expect(btn.classList.contains("talking")).toBe(false));
 		expect((btn as HTMLButtonElement).disabled).toBe(true);
-		expect(btn.getAttribute("title")).toMatch(/another session/i);
+		expect(btn.closest(".audio-control-wrap")?.getAttribute("title")).toMatch(
+			/another session/i,
+		);
 	});
 
 	it("error frame renders the server message in the error span", async () => {
@@ -428,5 +435,78 @@ describe("mic gain", () => {
 		const samples = new Int16Array(binaryFrames(sock)[0]!);
 		expect(samples[0]).toBe(32767);
 		expect(samples[100]).toBe(-32768);
+	});
+});
+
+describe("control contract", () => {
+	beforeEach(() => {
+		MockSocket.instances = [];
+		monitorsStore.monitors = {};
+		mockMedia();
+	});
+
+	it("initial unsupported marks disable controls with wrapper reasons", async () => {
+		monitorsStore.monitors = {
+			m1: {
+				id: "m1",
+				name: "cam",
+				enable: true,
+				source: "rtsp",
+				alwaysRecord: false,
+				videoLength: 15,
+				ptz: { enable: false, onvifAddr: "" },
+				audio: { enable: true, unsupported: ["listen", "talk"] },
+			},
+		};
+		render(AudioRow, { props: { monitorId: "m1" } });
+		const listen = screen.getByText("listen") as HTMLButtonElement;
+		const talk = screen.getByText("hold to talk") as HTMLButtonElement;
+		expect(listen.disabled).toBe(true);
+		expect(talk.disabled).toBe(true);
+		expect(listen.closest(".audio-control-wrap")?.getAttribute("title")).toBe(
+			"unsupported on this camera",
+		);
+		expect(talk.closest(".audio-control-wrap")?.getAttribute("title")).toBe(
+			"unsupported on this camera",
+		);
+		await waitFor(() => expect(MockSocket.instances.length).toBe(0));
+	});
+
+	it("insecure context disables talk before microphone access", async () => {
+		Object.defineProperty(window, "isSecureContext", {
+			configurable: true,
+			value: false,
+		});
+		render(AudioRow, { props: { monitorId: "m1" } });
+		const talk = screen.getByText("hold to talk") as HTMLButtonElement;
+		expect(talk.disabled).toBe(true);
+		expect(talk.closest(".audio-control-wrap")?.getAttribute("title")).toBe(
+			"requires a secure context",
+		);
+		await fireEvent.pointerDown(talk);
+		await flushMicrotasks();
+		expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+		expect(MockSocket.instances.length).toBe(0);
+		expect((screen.getByText("listen") as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it("pointercancel ends talk and capture", async () => {
+		const { track } = mockMedia();
+		const { btn, sock } = await reachTalking();
+		track.stop.mockClear();
+		await fireEvent(btn, new Event("pointercancel"));
+		expect(ctrlSent(sock!, "talk-end")).toHaveLength(1);
+		expect(track.stop).toHaveBeenCalled();
+		await waitFor(() => expect(btn.classList.contains("talking")).toBe(false));
+	});
+
+	it("window blur ends talk and capture", async () => {
+		const { track } = mockMedia();
+		const { btn, sock } = await reachTalking();
+		track.stop.mockClear();
+		window.dispatchEvent(new Event("blur"));
+		expect(ctrlSent(sock!, "talk-end")).toHaveLength(1);
+		expect(track.stop).toHaveBeenCalled();
+		await waitFor(() => expect(btn.classList.contains("talking")).toBe(false));
 	});
 });

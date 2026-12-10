@@ -320,7 +320,7 @@
 					}}
 				/>
 			</FormField>
-			{#if form.audio?.enable && persisted}
+			{#if base.audio?.enable === true && persisted}
 				<AudioRow {monitorId} disabled={saving} />
 			{/if}
 		</CollapsibleSection>

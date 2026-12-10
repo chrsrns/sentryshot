@@ -6,8 +6,8 @@
 	// from `caps` ctrl frames disable listen/talk; a `talkBusy` server
 	// state means another session holds the talk lock.
 	import { newApiClient } from "../lib/api/client";
-	import { uiDataStore } from "../lib/state/stores.svelte";
-	import { onDestroy } from "svelte";
+	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
+	import { onDestroy, untrack } from "svelte";
 
 	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } =
 		$props();
@@ -19,7 +19,11 @@
 	let captureEpoch = 0;
 	let micGain = $state(1);
 	let error = $state<string | undefined>(undefined);
-	let marks = $state<Set<string>>(new Set());
+	let marks = $state<Set<string>>(
+		new Set(
+			monitorsStore.monitors[untrack(() => monitorId)]?.audio?.unsupported ?? [],
+		),
+	);
 	let talkBusy = $state(false);
 
 	function clampGain(value: unknown): number {
@@ -240,7 +244,7 @@
 
 	async function talkStart() {
 		error = undefined;
-		if (talking || capturePending) return;
+		if (!window.isSecureContext || talking || capturePending) return;
 		if (!(await ensureWs())) return;
 		sendCtrl("talk-start");
 		talking = true;
@@ -269,33 +273,56 @@
 		void playbackCtx?.close().catch(() => {});
 	});
 
-	const listenDisabled = $derived(disabled || marks.has("listen"));
-	const talkDisabled = $derived(disabled || marks.has("talk") || talkBusy);
+	const listenMarked = $derived(marks.has("listen"));
+	const talkMarked = $derived(marks.has("talk"));
+	const listenDisabled = $derived(disabled || listenMarked);
+	const talkDisabled = $derived(
+		disabled || talkMarked || talkBusy || !window.isSecureContext,
+	);
+	const listenTitle = $derived(listenMarked ? "unsupported on this camera" : "listen");
+	const talkTitle = $derived(
+		talkMarked
+			? "unsupported on this camera"
+			: talkBusy
+			? "another session is talking"
+			: !window.isSecureContext
+			? "requires a secure context"
+			: "hold to talk",
+	);
 </script>
 
 <svelte:window onblur={blurEnd} />
 
 <div class="audio-row">
-	<button type="button" disabled={listenDisabled} onclick={toggleListen}>
-		{listening ? "stop listening" : "listen"}
-	</button>
-	<button
-		type="button"
-		disabled={talkDisabled}
-		title={talkBusy ? "another session is talking" : undefined}
-		class:talking
-		onpointerdown={(e) => {
-			e.preventDefault();
-			void talkStart();
-		}}
-		onpointerup={talkEnd}
-		onpointercancel={talkEnd}
-		onpointerleave={() => {
-			if (talking) talkEnd();
-		}}
-	>
-		hold to talk
-	</button>
+	<span class="audio-control-wrap" data-hint="listen" title={listenTitle}>
+		<button
+			type="button"
+			disabled={listenDisabled}
+			class:ptz-unsupported={listenMarked}
+			onclick={toggleListen}
+		>
+			{listening ? "stop listening" : "listen"}
+		</button>
+	</span>
+	<span class="audio-control-wrap" data-hint="hold to talk" title={talkTitle}>
+		<button
+			type="button"
+			disabled={talkDisabled}
+			class:talking
+			class:ptz-unsupported={talkMarked || talkBusy}
+			onpointerdown={(e) => {
+				e.preventDefault();
+				void talkStart();
+			}}
+			onpointerup={talkEnd}
+			onpointercancel={talkEnd}
+			onpointerleave={() => {
+				if (talking) talkEnd();
+			}}
+		>
+			hold to talk
+		</button>
+	</span>
 	<label>
 		mic gain
 		<input
