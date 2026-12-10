@@ -1551,7 +1551,7 @@ async fn attach_direction(
             Some(e.clone())
         }
         audio::Attach::Fault(msg) => {
-            _ = socket.send(error_ctrl(&msg, None)).await;
+            _ = socket.send(error_ctrl(&msg, Some(direction))).await;
             _ = socket.send(close_frame(1000)).await;
             None
         }
