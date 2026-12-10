@@ -9,11 +9,14 @@
 	import { uiDataStore } from "../lib/state/stores.svelte";
 	import { onDestroy } from "svelte";
 
-	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } = $props();
+	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } =
+		$props();
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
 	let listening = $state(false);
 	let talking = $state(false);
+	let capturePending = $state(false);
+	let captureEpoch = 0;
 	let micGain = $state(100);
 	let error = $state<string | undefined>(undefined);
 	let marks = $state<Set<string>>(new Set());
@@ -60,6 +63,7 @@
 			unsupported?: string[];
 			talkFree?: boolean;
 			message?: string;
+			direction?: string;
 		};
 		if (ctrl.type === "caps") {
 			marks = new Set(ctrl.unsupported ?? []);
@@ -69,10 +73,10 @@
 			// PCM as non-owner, so the talking state is a lie without
 			// this unwind.
 			talkBusy = true;
-			talking = false;
-			stopCapture();
+			unwindTalk(true);
 		} else if (ctrl.type === "error") {
 			error = ctrl.message ?? "audio error";
+			if (ctrl.direction === "talk") unwindTalk(true);
 		}
 	}
 
@@ -98,10 +102,12 @@
 		sock.onmessage = onMessage;
 		sock.onerror = () => {
 			error = "audio socket error";
+			talkBusy = false;
 		};
 		sock.onclose = () => {
 			listening = false;
 			talking = false;
+			talkBusy = false;
 			stopCapture();
 			ws = undefined;
 		};
@@ -126,38 +132,62 @@
 		listening = true;
 	}
 
-	async function startCapture() {
-		micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		captureCtx = new AudioContext({ sampleRate: 8000 });
-		const source = captureCtx.createMediaStreamSource(micStream);
-		const rate = captureCtx.sampleRate;
-		const decimation = Math.round(rate / 8000);
-		// ScriptProcessor is deprecated but universally available; an
-		// AudioWorklet needs a separate served asset. Frames on the wire
-		// are always a full 20 ms (160 samples @ 8 kHz).
-		const node = captureCtx.createScriptProcessor(512, 1, 1);
-		let pending = new Int16Array(0);
-		node.onaudioprocess = (ev) => {
-			if (ws?.readyState !== WebSocket.OPEN) return;
-			const input = ev.inputBuffer.getChannelData(0);
-			const merged = new Int16Array(pending.length + Math.floor(input.length / decimation));
-			merged.set(pending);
-			const gain = micGain / 100;
-			for (let i = pending.length; i < merged.length; i++) {
-				const s = Math.max(-1, Math.min(1, input[(i - pending.length) * decimation]! * gain));
-				merged[i] = s < 0 ? s * 32768 : s * 32767;
+	async function startCapture(): Promise<boolean> {
+		const epoch = captureEpoch;
+		capturePending = true;
+		try {
+			let stream: MediaStream;
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+			} catch (e) {
+				if (epoch !== captureEpoch) return false;
+				throw e;
 			}
-			let off = 0;
-			for (; off + 160 <= merged.length; off += 160) {
-				ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+			if (epoch !== captureEpoch) {
+				for (const track of stream.getTracks()) track.stop();
+				return false;
 			}
-			pending = merged.slice(off);
-		};
-		source.connect(node);
-		node.connect(captureCtx.destination);
+			micStream = stream;
+			captureCtx = new AudioContext({ sampleRate: 8000 });
+			const source = captureCtx.createMediaStreamSource(micStream);
+			const rate = captureCtx.sampleRate;
+			const decimation = Math.round(rate / 8000);
+			// ScriptProcessor is deprecated but universally available; an
+			// AudioWorklet needs a separate served asset. Frames on the wire
+			// are always a full 20 ms (160 samples @ 8 kHz).
+			const node = captureCtx.createScriptProcessor(512, 1, 1);
+			let pending = new Int16Array(0);
+			node.onaudioprocess = (ev) => {
+				if (ws?.readyState !== WebSocket.OPEN) return;
+				const input = ev.inputBuffer.getChannelData(0);
+				const merged = new Int16Array(
+					pending.length + Math.floor(input.length / decimation),
+				);
+				merged.set(pending);
+				const gain = micGain / 100;
+				for (let i = pending.length; i < merged.length; i++) {
+					const s = Math.max(
+						-1,
+						Math.min(1, input[(i - pending.length) * decimation]! * gain),
+					);
+					merged[i] = s < 0 ? s * 32768 : s * 32767;
+				}
+				let off = 0;
+				for (; off + 160 <= merged.length; off += 160) {
+					ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+				}
+				pending = merged.slice(off);
+			};
+			source.connect(node);
+			node.connect(captureCtx.destination);
+			return true;
+		} finally {
+			capturePending = false;
+		}
 	}
 
 	function stopCapture() {
+		captureEpoch += 1;
 		if (micStream) {
 			for (const track of micStream.getTracks()) track.stop();
 			micStream = undefined;
@@ -168,24 +198,35 @@
 		}
 	}
 
+	function unwindTalk(emitEnd: boolean) {
+		if (emitEnd) sendCtrl("talk-end");
+		stopCapture();
+		talking = false;
+	}
+
 	async function talkStart() {
 		error = undefined;
+		if (talking || capturePending) return;
 		if (!(await ensureWs())) return;
-		try {
-			await startCapture();
-		} catch {
-			error = "microphone unavailable";
-			return;
-		}
 		sendCtrl("talk-start");
 		talking = true;
+		try {
+			if (!(await startCapture())) return;
+		} catch {
+			error = "microphone unavailable";
+			unwindTalk(true);
+		}
 	}
 
 	function talkEnd() {
-		if (!talking) return;
-		sendCtrl("talk-end");
+		if (!talking && !capturePending) return;
+		if (talking) sendCtrl("talk-end");
 		stopCapture();
 		talking = false;
+	}
+
+	function blurEnd() {
+		talkEnd();
 	}
 
 	onDestroy(() => {
@@ -197,6 +238,8 @@
 	const listenDisabled = $derived(disabled || marks.has("listen"));
 	const talkDisabled = $derived(disabled || marks.has("talk") || talkBusy);
 </script>
+
+<svelte:window onblur={blurEnd} />
 
 <div class="audio-row">
 	<button type="button" disabled={listenDisabled} onclick={toggleListen}>
@@ -212,6 +255,7 @@
 			void talkStart();
 		}}
 		onpointerup={talkEnd}
+		onpointercancel={talkEnd}
 		onpointerleave={() => {
 			if (talking) talkEnd();
 		}}

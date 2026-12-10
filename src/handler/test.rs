@@ -655,7 +655,7 @@ mod ptz {
 #[cfg(test)]
 mod audio_tests {
     use crate::{
-        AudioRouteState, MonitorIdQuery, audio_session_handler, busy_ctrl, close_frame,
+        AudioRouteState, MonitorIdQuery, audio_session_handler, busy_ctrl, close_frame, error_ctrl,
         origin_matches_host,
     };
     use async_trait::async_trait;
@@ -1115,6 +1115,19 @@ mod audio_tests {
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "busy");
         assert_eq!(v["command"], "talk-start");
+    }
+
+    #[test]
+    fn error_ctrl_carries_direction() {
+        let axum::extract::ws::Message::Text(text) =
+            error_ctrl("claim lost", Some(audio::Direction::Talk))
+        else {
+            panic!("error must be a text ctrl");
+        };
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["message"], "claim lost");
+        assert_eq!(v["direction"], "talk");
     }
 
     #[test]

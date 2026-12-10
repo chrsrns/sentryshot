@@ -42,6 +42,12 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	let ws;
 	let listening = false;
 	let talking = false;
+	/** Capture permission/setup is in flight — repeats stay suppressed
+	 * until the promise settles, even after invalidation. */
+	let capturePending = false;
+	/** Invalidation epoch — a stale late getUserMedia result stops its
+	 * tracks instead of installing a ghost capture. */
+	let captureEpoch = 0;
 	/** Directions the camera disproved — FE-known marks. */
 	let marks = new Set();
 	/** Another consumer holds the talk lock — cleared only by a
@@ -110,55 +116,78 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	/** Mic capture → 8 kHz Int16 → binary frames. */
 	const startCapture = async () => {
 		refreshGain();
-		micStream = await navigator.mediaDevices.getUserMedia({
-			audio: {
-				channelCount: 1,
-				sampleRate: 8000,
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-		});
-		captureCtx = new AudioContext({ sampleRate: 8000 });
-		const source = captureCtx.createMediaStreamSource(micStream);
-		const rate = captureCtx.sampleRate;
-		const decimation = Math.round(rate / 8000);
-		// ScriptProcessor is deprecated but universally available —
-		// AudioWorklet needs a separate asset the daemon would have to
-		// serve; the 8 kHz decimation is cheap either way. The small
-		// buffer keeps bursts short (~64 ms @ 8 kHz).
-		const node = captureCtx.createScriptProcessor(512, 1, 1);
-		// Wire frames are always a full 20 ms (160 samples @ 8 kHz) —
-		// the decimated remainder carries between callbacks so a
-		// foreign-rate context can't emit sub-frame parts.
-		let pending = new Int16Array(0);
-		node.onaudioprocess = (ev) => {
-			if (ws === undefined || ws.readyState !== WebSocket.OPEN) {
-				return;
+		const epoch = captureEpoch;
+		capturePending = true;
+		try {
+			let stream;
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: {
+						channelCount: 1,
+						sampleRate: 8000,
+						echoCancellation: true,
+						noiseSuppression: true,
+						autoGainControl: true,
+					},
+				});
+			} catch (error) {
+				if (epoch !== captureEpoch) {
+					return false;
+				}
+				throw error;
 			}
-			const input = ev.inputBuffer.getChannelData(0);
-			const merged = new Int16Array(
-				pending.length + Math.floor(input.length / decimation),
-			);
-			merged.set(pending);
-			for (let i = pending.length; i < merged.length; i++) {
-				const s = Math.max(
-					-1,
-					Math.min(1, input[(i - pending.length) * decimation] * gainValue),
+			if (epoch !== captureEpoch) {
+				for (const track of stream.getTracks()) {
+					track.stop();
+				}
+				return false;
+			}
+			micStream = stream;
+			captureCtx = new AudioContext({ sampleRate: 8000 });
+			const source = captureCtx.createMediaStreamSource(micStream);
+			const rate = captureCtx.sampleRate;
+			const decimation = Math.round(rate / 8000);
+			// ScriptProcessor is deprecated but universally available —
+			// AudioWorklet needs a separate asset the daemon would have to
+			// serve; the 8 kHz decimation is cheap either way. The small
+			// buffer keeps bursts short (~64 ms @ 8 kHz).
+			const node = captureCtx.createScriptProcessor(512, 1, 1);
+			// Wire frames are always a full 20 ms (160 samples @ 8 kHz) —
+			// the decimated remainder carries between callbacks so a
+			// foreign-rate context can't emit sub-frame parts.
+			let pending = new Int16Array(0);
+			node.onaudioprocess = (ev) => {
+				if (ws === undefined || ws.readyState !== WebSocket.OPEN) {
+					return;
+				}
+				const input = ev.inputBuffer.getChannelData(0);
+				const merged = new Int16Array(
+					pending.length + Math.floor(input.length / decimation),
 				);
-				merged[i] = s < 0 ? s * 32768 : s * 32767;
-			}
-			let off = 0;
-			for (; off + 160 <= merged.length; off += 160) {
-				ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
-			}
-			pending = merged.slice(off);
-		};
-		source.connect(node);
-		node.connect(captureCtx.destination);
+				merged.set(pending);
+				for (let i = pending.length; i < merged.length; i++) {
+					const s = Math.max(
+						-1,
+						Math.min(1, input[(i - pending.length) * decimation] * gainValue),
+					);
+					merged[i] = s < 0 ? s * 32768 : s * 32767;
+				}
+				let off = 0;
+				for (; off + 160 <= merged.length; off += 160) {
+					ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+				}
+				pending = merged.slice(off);
+			};
+			source.connect(node);
+			node.connect(captureCtx.destination);
+			return true;
+		} finally {
+			capturePending = false;
+		}
 	};
 
 	const stopCapture = () => {
+		captureEpoch += 1;
 		if (micStream !== undefined) {
 			for (const track of micStream.getTracks()) {
 				track.stop();
@@ -189,7 +218,7 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			}
 			return;
 		}
-		/** @type {{type?: string, listen?: boolean, talk?: boolean, talkFree?: boolean, unsupported?: string[], command?: string, message?: string}} */
+		/** @type {{type?: string, listen?: boolean, talk?: boolean, talkFree?: boolean, unsupported?: string[], command?: string, message?: string, direction?: string}} */
 		const ctrl = JSON.parse(ev.data);
 		switch (ctrl.type) {
 			case "caps": {
@@ -206,6 +235,9 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			}
 			case "error": {
 				errorElem.textContent = ctrl.message || "audio error";
+				if (ctrl.direction === "talk") {
+					unwindTalk(true);
+				}
 				break;
 			}
 			default: {
@@ -255,10 +287,24 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		}
 	};
 
+	/** End local talk state. `emitEnd` is explicit because normal release
+	 * guards on interest, while busy/error unwind is intentionally
+	 * idempotent even when the denial granted no interest. */
+	const unwindTalk = (emitEnd) => {
+		if (emitEnd) {
+			sendCtrl("talk-end");
+		}
+		stopCapture();
+		talking = false;
+		talkPointerId = undefined;
+		updateButtons();
+	};
+
 	/** Another consumer holds the talk lock — marked until a `caps`
-	 * ctrl carrying `talkFree:true` clears it. */
+	 * ctrl carrying `talkFree:true` or terminal socket event clears it. */
 	const busyTalk = () => {
 		talkBusy = true;
+		unwindTalk(true);
 		applyAudioCaps();
 	};
 
@@ -280,11 +326,16 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		ws.onmessage = onMessage;
 		ws.onerror = () => {
 			errorElem.textContent = "audio socket error";
+			talkBusy = false;
+			applyAudioCaps();
 		};
 		ws.onclose = () => {
 			listening = false;
 			talking = false;
+			talkBusy = false;
 			stopCapture();
+			ws = undefined;
+			applyAudioCaps();
 			updateButtons();
 		};
 		await new Promise((resolve) => {
@@ -323,7 +374,7 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	};
 
 	const talkStart = async (pointerId) => {
-		if (talking) {
+		if (talking || capturePending) {
 			return;
 		}
 		if ((await ensureWs()) === undefined) {
@@ -333,20 +384,21 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		talking = true;
 		talkPointerId = pointerId;
 		try {
-			await startCapture();
+			if (!(await startCapture())) {
+				return;
+			}
 		} catch (error) {
 			void error;
 			errorElem.textContent = "microphone unavailable";
-			sendCtrl("talk-end");
-			talking = false;
-			talkPointerId = undefined;
+			unwindTalk(true);
+			return;
 		}
 		updateButtons();
 	};
 
 	/** @param {number} [pointerId] */
 	const talkEnd = (pointerId) => {
-		if (!talking) {
+		if (!talking && !capturePending) {
 			return;
 		}
 		if (
@@ -356,7 +408,9 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		) {
 			return; // A different press's release can't end this hold.
 		}
-		sendCtrl("talk-end");
+		if (talking) {
+			sendCtrl("talk-end");
+		}
 		stopCapture();
 		talking = false;
 		talkPointerId = undefined;

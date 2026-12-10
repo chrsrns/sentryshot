@@ -2,6 +2,7 @@
 
 // @ts-check
 
+import { jest } from "@jest/globals";
 import { uidReset, htmlToElem } from "../libs/common.js";
 import { applyAudioMarks, newAudioController, newLiveAudio } from "./audio.js";
 
@@ -246,9 +247,10 @@ describe("audio controller", () => {
 		}
 		// @ts-ignore
 		global.AudioContext = MockAudioContext;
+		const track = { stop: jest.fn() };
 		Object.defineProperty(global.navigator, "mediaDevices", {
 			value: {
-				getUserMedia: () => Promise.resolve({ getTracks: () => [] }),
+				getUserMedia: () => Promise.resolve({ getTracks: () => [track] }),
 			},
 			configurable: true,
 		});
@@ -274,7 +276,7 @@ describe("audio controller", () => {
 		if (typeof proc.onaudioprocess !== "function") {
 			throw new TypeError("onaudioprocess never wired");
 		}
-		return { proc, ws, controller: c };
+		return { proc, ws, controller: c, track };
 	};
 
 	test("talk capture sends only full 160-sample frames", async () => {
@@ -378,6 +380,187 @@ describe("audio controller", () => {
 		const c = newAudioController("csrf", () => "m1", err);
 		await c.listenToggle();
 		expect(err.textContent).toBe("409");
+	});
+});
+
+
+describe("ghost talk unwind", () => {
+	const flush = async () => {
+		await new Promise((resolve) => {
+			setTimeout(resolve, 0);
+		});
+	};
+
+	const mkDeferredCapture = async () => {
+		const proc = { connect() {}, onaudioprocess: undefined };
+		class MockAudioContext {
+			constructor() {
+				this.sampleRate = 48000;
+				this.destination = {};
+			}
+			createMediaStreamSource() {
+				return { connect() {} };
+			}
+			createScriptProcessor() {
+				return proc;
+			}
+			close() {
+				return Promise.resolve();
+			}
+		}
+		// @ts-ignore
+		global.AudioContext = MockAudioContext;
+		const track = { stop: jest.fn() };
+		const stream = { getTracks: () => [track] };
+		let resolveGum;
+		const gum = new Promise((resolve) => {
+			resolveGum = resolve;
+		});
+		Object.defineProperty(global.navigator, "mediaDevices", {
+			value: { getUserMedia: jest.fn(() => gum) },
+			configurable: true,
+		});
+		mkFetchToken();
+		const err = mkErrorElem();
+		const c = newAudioController("csrf", () => "m1", err);
+		const root = mkRoot();
+		c.bindListen(root);
+		c.bindTalk(root);
+		c.attach();
+		const talk = /** @type {HTMLElement} */ (root.querySelector(".js-audio-talk"));
+		const press = (pointerId = 1) => {
+			talk.dispatchEvent(
+				Object.assign(new Event("pointerdown"), { button: 0, pointerId }),
+			);
+		};
+		press();
+		await flush();
+		const ws = MockWebSocket.instances[0];
+		ws.open();
+		await flush();
+		return {
+			proc,
+			ws,
+			controller: c,
+			track,
+			talk,
+			press,
+			resolveGum: () => resolveGum(stream),
+		};
+	};
+
+	const ctrlSent = (ws, type) =>
+		ws.sent
+			.filter((f) => typeof f === "string")
+			.map((f) => JSON.parse(f))
+			.filter((o) => o.type === type);
+
+	test("busy emits talk-end clears talking and stops active capture", async () => {
+		const h = await mkDeferredCapture();
+		h.resolveGum();
+		await flush();
+		const { ws, track } = h;
+		ws.receiveText({ type: "busy", command: "talk-start" });
+		expect(ctrlSent(ws, "talk-end")).toHaveLength(1);
+		expect(track.stop).toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("talk scoped error emits talk-end and unwinds capture", async () => {
+		const h = await mkDeferredCapture();
+		h.resolveGum();
+		await flush();
+		const { ws, track } = h;
+		ws.receiveText({ type: "error", direction: "talk", message: "claim lost" });
+		expect(ctrlSent(ws, "talk-end")).toHaveLength(1);
+		expect(track.stop).toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("listen scoped and untagged errors preserve a valid talk hold", async () => {
+		const h = await mkDeferredCapture();
+		h.resolveGum();
+		await flush();
+		const { ws, track } = h;
+		ws.receiveText({ type: "error", direction: "listen", message: "listen bad" });
+		ws.receiveText({ type: "error", message: "session advisory" });
+		expect(ctrlSent(ws, "talk-end")).toHaveLength(0);
+		expect(track.stop).not.toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("repeat presses during capture pending emit one talk-start", async () => {
+		const { ws, press } = await mkDeferredCapture();
+		press(2);
+		press(3);
+		await flush();
+		expect(ctrlSent(ws, "talk-start")).toHaveLength(1);
+		delete global.AudioContext;
+	});
+
+	test("release during pending capture invalidates late microphone resolution", async () => {
+		const { ws, talk, track, resolveGum } = await mkDeferredCapture();
+		talk.dispatchEvent(Object.assign(new Event("pointerup"), { pointerId: 1 }));
+		expect(ctrlSent(ws, "talk-end")).toHaveLength(1);
+		resolveGum();
+		await flush();
+		expect(track.stop).toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("busy during pending capture invalidates late microphone resolution", async () => {
+		const { ws, track, resolveGum } = await mkDeferredCapture();
+		ws.receiveText({ type: "busy", command: "talk-start" });
+		expect(ctrlSent(ws, "talk-end")).toHaveLength(1);
+		resolveGum();
+		await flush();
+		expect(track.stop).toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("pointercancel and window blur end talk during pending capture", async () => {
+		const first = await mkDeferredCapture();
+		first.talk.dispatchEvent(
+			Object.assign(new Event("pointercancel"), { pointerId: 1 }),
+		);
+		expect(ctrlSent(first.ws, "talk-end")).toHaveLength(1);
+		first.resolveGum();
+		await flush();
+		expect(first.track.stop).toHaveBeenCalled();
+
+		MockWebSocket.instances = [];
+		const second = await mkDeferredCapture();
+		window.dispatchEvent(new Event("blur"));
+		expect(ctrlSent(second.ws, "talk-end")).toHaveLength(1);
+		second.resolveGum();
+		await flush();
+		expect(second.track.stop).toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("busy mark clears on websocket close and error", async () => {
+		mkFetchToken();
+		const err = mkErrorElem();
+		const c = newAudioController("csrf", () => "m1", err);
+		const root = mkRoot();
+		c.bindListen(root);
+		c.bindTalk(root);
+		const t = c.listenToggle();
+		await flush();
+		const ws = MockWebSocket.instances[0];
+		ws.open();
+		await t;
+		const talk = /** @type {HTMLButtonElement} */ (
+			root.querySelector(".js-audio-talk")
+		);
+		ws.receiveText({ type: "busy", command: "talk-start" });
+		expect(talk.disabled).toBe(true);
+		if (ws.onerror) ws.onerror();
+		expect(talk.disabled).toBe(false);
+		ws.receiveText({ type: "busy", command: "talk-start" });
+		expect(talk.disabled).toBe(true);
+		ws.close();
+		expect(talk.disabled).toBe(false);
 	});
 });
 

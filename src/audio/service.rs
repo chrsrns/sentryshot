@@ -362,6 +362,7 @@ impl AudioEntry {
         _ = self.ctrl_tx.send(
             serde_json::json!({
                 "type": "error",
+                "direction": "talk",
                 "message": "talk claim lost",
             })
             .to_string(),
@@ -377,6 +378,7 @@ impl AudioEntry {
         _ = self.ctrl_tx.send(
             serde_json::json!({
                 "type": "error",
+                "direction": "listen",
                 "message": "unsupported camera audio codec",
             })
             .to_string(),
@@ -421,8 +423,10 @@ pub enum Attach {
         Option<broadcast::Receiver<PcmChunk>>,
         broadcast::Receiver<String>,
     ),
-    /// `busy` — talk lock held by another consumer.
-    Busy,
+    /// `busy` — talk lock held by another consumer. Carries the
+    /// entry ctrl broadcast so the denied consumer still sees the
+    /// release `caps` without being registered as an attached consumer.
+    Busy(broadcast::Receiver<String>),
     /// `error` — a claim-time fault (V275): transient, retryable —
     /// ⊥ mark (⊥ `Unsupported`), ⊥ WS close (⊥ `Fault`).
     Retryable(String),
@@ -602,7 +606,7 @@ impl AudioService {
         *entry.persisted.lock().await = persisted_marks.iter().cloned().collect();
 
         if direction == Direction::Talk && !entry.try_take_talk(consumer).await {
-            return Attach::Busy;
+            return Attach::Busy(entry.ctrl_tx.subscribe());
         }
 
         // Ensure a session exists. `want_talk` = talk unmarked —
@@ -667,6 +671,7 @@ impl AudioService {
                         _ = entry.ctrl_tx.send(
                             serde_json::json!({
                                 "type": "error",
+                                "direction": "listen",
                                 "message": "listen unavailable",
                             })
                             .to_string(),
@@ -1461,6 +1466,8 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while let Ok(Ok(msg)) = tokio::time::timeout_at(deadline, ctrl.recv()).await {
             if msg.contains("talk claim lost") {
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                assert_eq!(v["direction"], "talk");
                 saw_error = true;
                 break;
             }
@@ -1559,11 +1566,23 @@ mod tests {
             .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx())
             .await;
         assert!(matches!(first, Attach::Open(..)));
-        let second = svc
+        let mut busy_ctrl = match svc
             .attach(&e, &mid(), 2, Direction::Talk, &[], &drop_tx())
-            .await;
-        assert!(matches!(second, Attach::Busy));
+            .await
+        {
+            Attach::Busy(rx) => rx,
+            other => panic!("expected busy, got {other:?}"),
+        };
+        assert_eq!(e.consumer_count().await, 1, "busy denial stays unregistered");
+        assert!(!e.has_interest(2).await);
         svc.remove_direction(&e, 1, Direction::Talk).await;
+        let msg = tokio::time::timeout(Duration::from_secs(2), busy_ctrl.recv())
+            .await
+            .expect("release caps within 2s")
+            .expect("ctrl channel");
+        let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(v["type"], "caps");
+        assert_eq!(v["talkFree"], true);
         let third = svc
             .attach(&e, &mid(), 2, Direction::Talk, &[], &drop_tx())
             .await;
@@ -1938,6 +1957,8 @@ mod tests {
                     .expect("error ctrl within 2s")
                     .expect("ctrl channel");
                 assert!(msg.contains("\"error\""), "{msg}");
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                assert_eq!(v["direction"], "listen");
             }
             other => panic!("expected open, got {other:?}"),
         }
@@ -2084,7 +2105,11 @@ mod tests {
             else {
                 break;
             };
-            saw_error |= msg.contains("\"error\"");
+            if msg.contains("\"error\"") {
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                assert_eq!(v["direction"], "listen");
+                saw_error = true;
+            }
             saw_caps |= msg.contains("\"listen\"") && msg.contains("caps");
             if saw_error && saw_caps {
                 break;

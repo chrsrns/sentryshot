@@ -1411,7 +1411,7 @@ async fn audio_consumer(
             },
             drop = drop_rx.recv() => match drop {
                 Some(audio::ConsumerDrop::Error(msg, code)) => {
-                    _ = socket.send(error_ctrl(&msg)).await;
+                    _ = socket.send(error_ctrl(&msg, None)).await;
                     _ = socket.send(close_frame(code)).await;
                     break;
                 }
@@ -1532,22 +1532,26 @@ async fn attach_direction(
             ));
             Some(e.clone())
         }
-        audio::Attach::Busy => {
+        audio::Attach::Busy(rx) => {
+            *ctrl_rx = Some(rx);
             _ = socket.send(busy_ctrl()).await;
             Some(e.clone())
         }
         audio::Attach::Retryable(msg) => {
-            _ = socket.send(error_ctrl(&msg)).await;
+            _ = socket.send(error_ctrl(&msg, Some(direction))).await;
             Some(e.clone())
         }
         audio::Attach::Unsupported => {
             _ = socket
-                .send(error_ctrl(&format!("{} unsupported", direction.name())))
+                .send(error_ctrl(
+                    &format!("{} unsupported", direction.name()),
+                    Some(direction),
+                ))
                 .await;
             Some(e.clone())
         }
         audio::Attach::Fault(msg) => {
-            _ = socket.send(error_ctrl(&msg)).await;
+            _ = socket.send(error_ctrl(&msg, None)).await;
             _ = socket.send(close_frame(1000)).await;
             None
         }
@@ -1578,12 +1582,16 @@ fn busy_ctrl() -> axum::extract::ws::Message {
     )
 }
 
-/// `{"type":"error","message":..}` outbound ctrl.
-fn error_ctrl(message: &str) -> axum::extract::ws::Message {
-    axum::extract::ws::Message::Text(
-        serde_json::json!({"type": "error", "message": message})
-            .to_string()
-            .into(),
-    )
+/// `{"type":"error","message":..}` outbound ctrl. Direction-scoped
+/// errors carry additive `direction`; fatal/session-wide errors omit it.
+fn error_ctrl(
+    message: &str,
+    direction: Option<audio::Direction>,
+) -> axum::extract::ws::Message {
+    let mut v = serde_json::json!({"type": "error", "message": message});
+    if let Some(d) = direction {
+        v["direction"] = serde_json::json!(d.name());
+    }
+    axum::extract::ws::Message::Text(v.to_string().into())
 }
 // SPDX-SnippetEnd
