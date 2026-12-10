@@ -10,6 +10,7 @@ import { monitorsStore } from "../lib/state/stores.svelte";
 // talking state, then ctrl frames are injected through the socket mock.
 class MockSocket {
 	static instances: MockSocket[] = [];
+	static autoOpen = true;
 	readyState = 0;
 	binaryType = "";
 	onmessage: ((ev: { data: unknown }) => void) | undefined;
@@ -22,7 +23,7 @@ class MockSocket {
 		MockSocket.instances.push(this);
 		// component assigns onopen synchronously after construction;
 		// microtask auto-open mirrors the real handshake completing.
-		queueMicrotask(() => this.open());
+		if (MockSocket.autoOpen) queueMicrotask(() => this.open());
 	}
 	send(data: unknown) {
 		this.sent.push(data);
@@ -44,7 +45,16 @@ class MockSocket {
 	static OPEN = 1;
 }
 
+class MockPointerEvent extends MouseEvent {
+	readonly pointerId: number;
+	constructor(type: string, init: PointerEventInit = {}) {
+		super(type, init);
+		this.pointerId = init.pointerId ?? 0;
+	}
+}
+
 function mockMedia() {
+	vi.stubGlobal("PointerEvent", MockPointerEvent);
 	Object.defineProperty(window, "isSecureContext", {
 		configurable: true,
 		value: true,
@@ -93,7 +103,7 @@ function mockMedia() {
 async function reachTalking() {
 	render(AudioRow, { props: { monitorId: "m1" } });
 	const btn = screen.getByText("hold to talk");
-	await fireEvent.pointerDown(btn);
+	await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 	await waitFor(() => expect(btn.classList.contains("talking")).toBe(true));
 	const sock = MockSocket.instances.at(-1);
 	if (!sock) throw new Error("no socket");
@@ -103,6 +113,7 @@ async function reachTalking() {
 describe("audio ctrl frames", () => {
 	beforeEach(() => {
 		MockSocket.instances = [];
+		MockSocket.autoOpen = true;
 		mockMedia();
 	});
 
@@ -189,7 +200,7 @@ function mockDeferredMedia() {
 async function pressForPendingCapture() {
 	const view = render(AudioRow, { props: { monitorId: "m1" } });
 	const btn = screen.getByText("hold to talk");
-	await fireEvent.pointerDown(btn);
+	await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 	await waitFor(() => expect(MockSocket.instances.length).toBeGreaterThan(0));
 	const sock = MockSocket.instances.at(-1);
 	if (!sock) throw new Error("no socket");
@@ -206,6 +217,7 @@ function ctrlSent(sock: MockSocket, type: string) {
 describe("ghost talk unwind", () => {
 	beforeEach(() => {
 		MockSocket.instances = [];
+		MockSocket.autoOpen = true;
 		mockMedia();
 	});
 
@@ -235,18 +247,78 @@ describe("ghost talk unwind", () => {
 	it("repeat presses during capture pending emit one talk-start", async () => {
 		const media = mockDeferredMedia();
 		const { btn, sock } = await pressForPendingCapture();
-		await fireEvent.pointerDown(btn);
-		await fireEvent.pointerDown(btn);
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 		media.resolveGum();
 		await flushMicrotasks();
 		expect(ctrlSent(sock!, "talk-start")).toHaveLength(1);
 		expect(media.getUserMedia).toHaveBeenCalledTimes(1);
 	});
 
+	it("release during websocket handshake invalidates late talk grant", async () => {
+		MockSocket.autoOpen = false;
+		const media = mockDeferredMedia();
+		render(AudioRow, { props: { monitorId: "m1" } });
+		const btn = screen.getByText("hold to talk");
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
+		await waitFor(() => expect(MockSocket.instances.length).toBe(1));
+		const sock = MockSocket.instances[0]!;
+		await fireEvent.pointerUp(btn, { pointerId: 1 });
+		sock.open();
+		await flushMicrotasks();
+		expect(ctrlSent(sock, "talk-start")).toHaveLength(0);
+		expect(media.getUserMedia).not.toHaveBeenCalled();
+	});
+
+	it("repeat presses during websocket handshake mint one socket and talk start", async () => {
+		MockSocket.autoOpen = false;
+		const media = mockDeferredMedia();
+		render(AudioRow, { props: { monitorId: "m1" } });
+		const btn = screen.getByText("hold to talk");
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
+		await waitFor(() => expect(MockSocket.instances.length).toBe(1));
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 2 });
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 3 });
+		await flushMicrotasks();
+		expect(MockSocket.instances).toHaveLength(1);
+		const sock = MockSocket.instances[0]!;
+		sock.open();
+		await flushMicrotasks();
+		media.resolveGum();
+		await flushMicrotasks();
+		expect(ctrlSent(sock, "talk-start")).toHaveLength(1);
+		expect(media.getUserMedia).toHaveBeenCalledTimes(1);
+	});
+
+	it("non primary pointerdown does not start talk", async () => {
+		render(AudioRow, { props: { monitorId: "m1" } });
+		const btn = screen.getByText("hold to talk");
+		await fireEvent.pointerDown(btn, { button: 2, pointerId: 9 });
+		await flushMicrotasks();
+		expect(MockSocket.instances).toHaveLength(0);
+		expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
+	});
+
+	it("second pointer release does not end first pointer hold", async () => {
+		render(AudioRow, { props: { monitorId: "m1" } });
+		const btn = screen.getByText("hold to talk");
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
+		await waitFor(() => expect(btn.classList.contains("talking")).toBe(true));
+		const sock = MockSocket.instances.at(-1)!;
+		await fireEvent.pointerUp(btn, { pointerId: 2 });
+		await flushMicrotasks();
+		expect(ctrlSent(sock, "talk-end")).toHaveLength(0);
+		expect(btn.classList.contains("talking")).toBe(true);
+		await fireEvent.pointerUp(btn, { pointerId: 1 });
+		await flushMicrotasks();
+		expect(ctrlSent(sock, "talk-end")).toHaveLength(1);
+		expect(btn.classList.contains("talking")).toBe(false);
+	});
+
 	it("release during pending capture invalidates late microphone resolution", async () => {
 		const media = mockDeferredMedia();
 		const { btn, sock } = await pressForPendingCapture();
-		await fireEvent.pointerUp(btn);
+		await fireEvent.pointerUp(btn, { pointerId: 1 });
 		expect(ctrlSent(sock!, "talk-end")).toHaveLength(1);
 		media.resolveGum();
 		await flushMicrotasks();
@@ -266,7 +338,10 @@ describe("ghost talk unwind", () => {
 	it("pointercancel and window blur end talk during pending capture", async () => {
 		const first = mockDeferredMedia();
 		const firstPress = await pressForPendingCapture();
-		await fireEvent(firstPress.btn, new Event("pointercancel"));
+		await fireEvent(
+			firstPress.btn,
+			new MockPointerEvent("pointercancel", { bubbles: true, pointerId: 1 }),
+		);
 		expect(ctrlSent(firstPress.sock!, "talk-end")).toHaveLength(1);
 		first.resolveGum();
 		await flushMicrotasks();
@@ -274,6 +349,7 @@ describe("ghost talk unwind", () => {
 		firstPress.unmount();
 
 		MockSocket.instances = [];
+		MockSocket.autoOpen = true;
 		const second = mockDeferredMedia();
 		const secondPress = await pressForPendingCapture();
 		window.dispatchEvent(new Event("blur"));
@@ -335,7 +411,7 @@ function mockGainMedia() {
 async function reachCaptureProcessor() {
 	render(AudioRow, { props: { monitorId: "m1" } });
 	const btn = screen.getByText("hold to talk");
-	await fireEvent.pointerDown(btn);
+	await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 	await waitFor(() => expect(MockSocket.instances.length).toBeGreaterThan(0));
 	const sock = MockSocket.instances.at(-1);
 	if (!sock) throw new Error("no socket");
@@ -362,6 +438,7 @@ function binaryFrames(sock: MockSocket) {
 describe("mic gain", () => {
 	beforeEach(() => {
 		MockSocket.instances = [];
+		MockSocket.autoOpen = true;
 		localStorage.clear();
 		mockMedia();
 		mockGainMedia();
@@ -395,7 +472,7 @@ describe("mic gain", () => {
 		await fireEvent.input(slider, { target: { value: "2" } });
 		expect(localStorage.getItem("audioGain-m1")).toBe("2");
 		const btn = screen.getByText("hold to talk");
-		await fireEvent.pointerDown(btn);
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 		await waitFor(() => expect(media.node.onaudioprocess).toBeTruthy());
 		const sock = MockSocket.instances.at(-1);
 		if (!sock) throw new Error("no socket");
@@ -426,7 +503,7 @@ describe("mic gain", () => {
 		localStorage.setItem("audioGain-m1", "4");
 		render(AudioRow, { props: { monitorId: "m1" } });
 		const btn = screen.getByText("hold to talk");
-		await fireEvent.pointerDown(btn);
+		await fireEvent.pointerDown(btn, { button: 0, pointerId: 1 });
 		await waitFor(() => expect(media.node.onaudioprocess).toBeTruthy());
 		const sock = MockSocket.instances.at(-1);
 		if (!sock) throw new Error("no socket");
@@ -441,6 +518,7 @@ describe("mic gain", () => {
 describe("control contract", () => {
 	beforeEach(() => {
 		MockSocket.instances = [];
+		MockSocket.autoOpen = true;
 		monitorsStore.monitors = {};
 		mockMedia();
 	});
@@ -483,7 +561,7 @@ describe("control contract", () => {
 		expect(talk.closest(".audio-control-wrap")?.getAttribute("title")).toBe(
 			"requires a secure context",
 		);
-		await fireEvent.pointerDown(talk);
+		await fireEvent.pointerDown(talk, { button: 0, pointerId: 1 });
 		await flushMicrotasks();
 		expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled();
 		expect(MockSocket.instances.length).toBe(0);
@@ -494,7 +572,10 @@ describe("control contract", () => {
 		const { track } = mockMedia();
 		const { btn, sock } = await reachTalking();
 		track.stop.mockClear();
-		await fireEvent(btn, new Event("pointercancel"));
+		await fireEvent(
+			btn,
+			new MockPointerEvent("pointercancel", { bubbles: true, pointerId: 1 }),
+		);
 		expect(ctrlSent(sock!, "talk-end")).toHaveLength(1);
 		expect(track.stop).toHaveBeenCalled();
 		await waitFor(() => expect(btn.classList.contains("talking")).toBe(false));

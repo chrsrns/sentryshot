@@ -56,6 +56,14 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	let attached = false;
 	/** The pointer that initiated the active talk hold. */
 	let talkPointerId;
+	/** Token POST/WS handshake is in flight — repeats stay suppressed
+	 * and release invalidates the late grant before `talk-start`. */
+	let talkStarting = false;
+	/** Attempt generation — a stale handshake cannot mint talk after
+	 * release, busy, error, or a fresh press. */
+	let talkEpoch = 0;
+	/** @type {Promise<WebSocket|undefined>|undefined} */
+	let wsPromise;
 
 	/** Mic gain ∈ [0.25, 4] — loaded from localStorage at use time
 	 * (the monitor id resolves lazily — ⊥ cache the key). */
@@ -294,8 +302,10 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		if (emitEnd) {
 			sendCtrl("talk-end");
 		}
+		talkEpoch += 1;
 		stopCapture();
 		talking = false;
+		talkStarting = false;
 		talkPointerId = undefined;
 		updateButtons();
 	};
@@ -308,10 +318,7 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		applyAudioCaps();
 	};
 
-	const ensureWs = async () => {
-		if (ws !== undefined && ws.readyState === WebSocket.OPEN) {
-			return ws;
-		}
+	const openWs = async () => {
 		const { status, body } = await fetchPostJson(
 			`api/monitor/audio-session?id=${getMonitorId()}`,
 			{},
@@ -321,15 +328,19 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			errorElem.textContent = status === 0 ? "network error" : `${status}`;
 			return;
 		}
-		ws = new WebSocket(audioWsUrl(body.token));
-		ws.binaryType = "arraybuffer";
-		ws.onmessage = onMessage;
-		ws.onerror = () => {
+		const sock = new WebSocket(audioWsUrl(body.token));
+		ws = sock;
+		sock.binaryType = "arraybuffer";
+		sock.onmessage = onMessage;
+		sock.onerror = () => {
 			errorElem.textContent = "audio socket error";
 			talkBusy = false;
 			applyAudioCaps();
 		};
-		ws.onclose = () => {
+		sock.onclose = () => {
+			if (ws !== sock) {
+				return;
+			}
 			listening = false;
 			talking = false;
 			talkBusy = false;
@@ -339,14 +350,22 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			updateButtons();
 		};
 		await new Promise((resolve) => {
-			if (ws === undefined) {
-				resolve();
-				return;
-			}
-			ws.onopen = resolve;
-			ws.addEventListener("error", resolve, { once: true });
+			sock.onopen = resolve;
+			sock.addEventListener("error", resolve, { once: true });
 		});
-		return ws;
+		return sock;
+	};
+
+	const ensureWs = () => {
+		if (ws !== undefined && ws.readyState === WebSocket.OPEN) {
+			return Promise.resolve(ws);
+		}
+		if (wsPromise === undefined) {
+			wsPromise = openWs().finally(() => {
+				wsPromise = undefined;
+			});
+		}
+		return wsPromise;
 	};
 
 	const updateButtons = () => {
@@ -374,15 +393,23 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	};
 
 	const talkStart = async (pointerId) => {
-		if (talking || capturePending) {
+		if (talking || capturePending || talkStarting) {
 			return;
 		}
-		if ((await ensureWs()) === undefined) {
+		const attempt = ++talkEpoch;
+		talkStarting = true;
+		talkPointerId = pointerId;
+		const sock = await ensureWs();
+		if (attempt !== talkEpoch) {
+			return;
+		}
+		talkStarting = false;
+		if (sock === undefined || sock.readyState !== WebSocket.OPEN) {
+			talkPointerId = undefined;
 			return;
 		}
 		sendCtrl("talk-start");
 		talking = true;
-		talkPointerId = pointerId;
 		try {
 			if (!(await startCapture())) {
 				return;
@@ -398,7 +425,7 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 
 	/** @param {number} [pointerId] */
 	const talkEnd = (pointerId) => {
-		if (!talking && !capturePending) {
+		if (!talking && !capturePending && !talkStarting) {
 			return;
 		}
 		if (
@@ -411,8 +438,10 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		if (talking) {
 			sendCtrl("talk-end");
 		}
+		talkEpoch += 1;
 		stopCapture();
 		talking = false;
+		talkStarting = false;
 		talkPointerId = undefined;
 		updateButtons();
 	};

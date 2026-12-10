@@ -52,6 +52,10 @@
 	}
 
 	let ws: WebSocket | undefined;
+	let wsPromise: Promise<WebSocket | undefined> | undefined;
+	let talkStarting = false;
+	let talkEpoch = 0;
+	let talkPointerId: number | undefined;
 	let playbackCtx: AudioContext | undefined;
 	let playbackTime = 0;
 	let captureCtx: AudioContext | undefined;
@@ -109,8 +113,7 @@
 		}
 	}
 
-	async function ensureWs(): Promise<WebSocket | undefined> {
-		if (ws?.readyState === WebSocket.OPEN) return ws;
+	async function openWs(): Promise<WebSocket | undefined> {
 		const res = await client
 			.postJson<{ token?: string }>(`api/monitor/audio-session?id=${monitorId}`, {})
 			.catch(() => undefined);
@@ -127,6 +130,7 @@
 			return undefined;
 		}
 		const sock = new WebSocket(wsUrl(res.data.token));
+		ws = sock;
 		sock.binaryType = "arraybuffer";
 		sock.onmessage = onMessage;
 		sock.onerror = () => {
@@ -134,6 +138,7 @@
 			talkBusy = false;
 		};
 		sock.onclose = () => {
+			if (ws !== sock) return;
 			listening = false;
 			talking = false;
 			talkBusy = false;
@@ -145,8 +150,15 @@
 			sock.addEventListener("error", resolve, { once: true });
 		});
 		if (sock.readyState !== WebSocket.OPEN) return undefined;
-		ws = sock;
 		return sock;
+	}
+
+	function ensureWs(): Promise<WebSocket | undefined> {
+		if (ws?.readyState === WebSocket.OPEN) return Promise.resolve(ws);
+		wsPromise ??= openWs().finally(() => {
+			wsPromise = undefined;
+		});
+		return wsPromise;
 	}
 
 	async function toggleListen() {
@@ -238,14 +250,26 @@
 
 	function unwindTalk(emitEnd: boolean) {
 		if (emitEnd) sendCtrl("talk-end");
+		talkEpoch += 1;
 		stopCapture();
 		talking = false;
+		talkStarting = false;
+		talkPointerId = undefined;
 	}
 
-	async function talkStart() {
+	async function talkStart(pointerId: number) {
 		error = undefined;
-		if (!window.isSecureContext || talking || capturePending) return;
-		if (!(await ensureWs())) return;
+		if (!window.isSecureContext || talking || capturePending || talkStarting) return;
+		const attempt = ++talkEpoch;
+		talkStarting = true;
+		talkPointerId = pointerId;
+		const sock = await ensureWs();
+		if (attempt !== talkEpoch) return;
+		talkStarting = false;
+		if (!sock) {
+			talkPointerId = undefined;
+			return;
+		}
 		sendCtrl("talk-start");
 		talking = true;
 		try {
@@ -256,11 +280,21 @@
 		}
 	}
 
-	function talkEnd() {
-		if (!talking && !capturePending) return;
+	function talkEnd(pointerId?: number) {
+		if (!talking && !capturePending && !talkStarting) return;
+		if (
+			pointerId !== undefined &&
+			talkPointerId !== undefined &&
+			pointerId !== talkPointerId
+		) {
+			return;
+		}
 		if (talking) sendCtrl("talk-end");
+		talkEpoch += 1;
 		stopCapture();
 		talking = false;
+		talkStarting = false;
+		talkPointerId = undefined;
 	}
 
 	function blurEnd() {
@@ -311,14 +345,13 @@
 			class:talking
 			class:ptz-unsupported={talkMarked || talkBusy}
 			onpointerdown={(e) => {
+				if (e.button !== 0) return;
 				e.preventDefault();
-				void talkStart();
+				void talkStart(e.pointerId);
 			}}
-			onpointerup={talkEnd}
-			onpointercancel={talkEnd}
-			onpointerleave={() => {
-				if (talking) talkEnd();
-			}}
+			onpointerup={(e) => talkEnd(e.pointerId)}
+			onpointercancel={(e) => talkEnd(e.pointerId)}
+			onpointerleave={(e) => talkEnd(e.pointerId)}
 		>
 			hold to talk
 		</button>

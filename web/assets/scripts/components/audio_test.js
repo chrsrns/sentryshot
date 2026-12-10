@@ -383,7 +383,6 @@ describe("audio controller", () => {
 	});
 });
 
-
 describe("ghost talk unwind", () => {
 	const flush = async () => {
 		await new Promise((resolve) => {
@@ -391,7 +390,7 @@ describe("ghost talk unwind", () => {
 		});
 	};
 
-	const mkDeferredCapture = async () => {
+	const mkDeferredCapture = async (openWs = true) => {
 		const proc = { connect() {}, onaudioprocess: undefined };
 		class MockAudioContext {
 			constructor() {
@@ -416,8 +415,9 @@ describe("ghost talk unwind", () => {
 		const gum = new Promise((resolve) => {
 			resolveGum = resolve;
 		});
+		const getUserMedia = jest.fn(() => gum);
 		Object.defineProperty(global.navigator, "mediaDevices", {
-			value: { getUserMedia: jest.fn(() => gum) },
+			value: { getUserMedia },
 			configurable: true,
 		});
 		mkFetchToken();
@@ -436,8 +436,10 @@ describe("ghost talk unwind", () => {
 		press();
 		await flush();
 		const ws = MockWebSocket.instances[0];
-		ws.open();
-		await flush();
+		if (openWs) {
+			ws.open();
+			await flush();
+		}
 		return {
 			proc,
 			ws,
@@ -445,6 +447,7 @@ describe("ghost talk unwind", () => {
 			track,
 			talk,
 			press,
+			getUserMedia,
 			resolveGum: () => resolveGum(stream),
 		};
 	};
@@ -495,6 +498,31 @@ describe("ghost talk unwind", () => {
 		press(3);
 		await flush();
 		expect(ctrlSent(ws, "talk-start")).toHaveLength(1);
+		delete global.AudioContext;
+	});
+
+	test("release during websocket handshake invalidates late talk grant", async () => {
+		const { ws, talk, getUserMedia } = await mkDeferredCapture(false);
+		talk.dispatchEvent(Object.assign(new Event("pointerup"), { pointerId: 1 }));
+		ws.open();
+		await flush();
+		expect(ctrlSent(ws, "talk-start")).toHaveLength(0);
+		expect(getUserMedia).not.toHaveBeenCalled();
+		delete global.AudioContext;
+	});
+
+	test("repeat presses during websocket handshake mint one socket and talk start", async () => {
+		const { ws, press, getUserMedia, resolveGum } = await mkDeferredCapture(false);
+		press(2);
+		press(3);
+		await flush();
+		expect(MockWebSocket.instances).toHaveLength(1);
+		ws.open();
+		await flush();
+		resolveGum();
+		await flush();
+		expect(ctrlSent(ws, "talk-start")).toHaveLength(1);
+		expect(getUserMedia).toHaveBeenCalledTimes(1);
 		delete global.AudioContext;
 	});
 
