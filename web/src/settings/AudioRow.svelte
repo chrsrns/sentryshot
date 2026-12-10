@@ -17,10 +17,35 @@
 	let talking = $state(false);
 	let capturePending = $state(false);
 	let captureEpoch = 0;
-	let micGain = $state(100);
+	let micGain = $state(1);
 	let error = $state<string | undefined>(undefined);
 	let marks = $state<Set<string>>(new Set());
 	let talkBusy = $state(false);
+
+	function clampGain(value: unknown): number {
+		const n = Number(value);
+		if (!Number.isFinite(n)) return 1;
+		return Math.min(4, Math.max(0.25, n));
+	}
+
+	function gainKey(): string {
+		return `audioGain-${monitorId}`;
+	}
+
+	function loadGain(): number {
+		const stored = localStorage.getItem(gainKey());
+		if (stored === null) return 1;
+		return clampGain(stored);
+	}
+
+	$effect(() => {
+		micGain = loadGain();
+	});
+
+	function gainInput(ev: Event) {
+		micGain = clampGain((ev.currentTarget as HTMLInputElement).value);
+		localStorage.setItem(gainKey(), String(micGain));
+	}
 
 	let ws: WebSocket | undefined;
 	let playbackCtx: AudioContext | undefined;
@@ -133,12 +158,21 @@
 	}
 
 	async function startCapture(): Promise<boolean> {
+		micGain = loadGain();
 		const epoch = captureEpoch;
 		capturePending = true;
 		try {
 			let stream: MediaStream;
 			try {
-				stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: {
+						channelCount: 1,
+						sampleRate: 8000,
+						echoCancellation: true,
+						noiseSuppression: true,
+						autoGainControl: true,
+					},
+				});
 			} catch (e) {
 				if (epoch !== captureEpoch) return false;
 				throw e;
@@ -164,7 +198,7 @@
 					pending.length + Math.floor(input.length / decimation),
 				);
 				merged.set(pending);
-				const gain = micGain / 100;
+				const gain = micGain;
 				for (let i = pending.length; i < merged.length; i++) {
 					const s = Math.max(
 						-1,
@@ -264,8 +298,16 @@
 	</button>
 	<label>
 		mic gain
-		<input type="range" min="0" max="200" bind:value={micGain} {disabled} />
-		<span class="audio-gain-val">{micGain}%</span>
+		<input
+			type="range"
+			min="0.25"
+			max="4"
+			step="0.05"
+			value={micGain}
+			oninput={gainInput}
+			{disabled}
+		/>
+		<span class="audio-gain-val">×{micGain}</span>
 	</label>
 	{#if error}
 		<span class="audio-error">{error}</span>
