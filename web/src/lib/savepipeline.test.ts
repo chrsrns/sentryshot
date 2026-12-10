@@ -276,4 +276,19 @@ describe("audio config key roundtrip", () => {
 		expect(putBodies).toHaveLength(1);
 		expect((putBodies[0]!.audio as { unsupported?: unknown }).unsupported).toEqual(["listen"]);
 	});
+
+	it("routine save never overlays stale audio unsupported marks", async () => {
+		const loaded = structuredClone(base) as Record<string, any>;
+		loaded.audio = { enable: false, unsupported: [] };
+		const form = structuredClone(loaded);
+		form.audio.unsupported = ["talk"];
+		form.name = "edited";
+		const fresh = structuredClone(loaded);
+		fresh.audio.unsupported = [];
+		const { client, putBodies } = clientCapturingPut(fresh);
+		const outcome = await saveMonitor(client, "m1", form, loaded);
+		expect(outcome).toEqual({ type: "saved" });
+		expect(putBodies).toHaveLength(1);
+		expect((putBodies[0]!.audio as { unsupported?: unknown }).unsupported).toEqual([]);
+	});
 });
