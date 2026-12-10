@@ -313,6 +313,7 @@ impl RtspAudioClient {
         // it as a one-shot advisory (`error` ctrl on open).
         let advisory = match &v380 {
             V380Out::Creds(m) => Some(m.clone()),
+            V380Out::Dialect31 => Some("v380 dialect >=31: AES-media unavailable".to_owned()),
             _ => None,
         };
         Ok(RtspSession::start(
@@ -2930,6 +2931,10 @@ mod tests {
             sess.marks().iter().all(|(_, c)| *c == FaultClass::Session),
             "{:?}",
             sess.marks()
+        );
+        assert_eq!(
+            sess.open_advisory().as_deref(),
+            Some("v380 dialect >=31: AES-media unavailable")
         );
         let _ = &mut st;
         sess.close().await;

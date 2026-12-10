@@ -624,7 +624,7 @@ impl AudioService {
                 };
                 if !serves {
                     if direction == Direction::Talk {
-                        entry.release_talk(consumer).await;
+                        self.release_talk_broadcast(entry, consumer).await;
                     }
                     // Direction faulted during open — mark surfaced via
                     // `error`; caps ctrl reports the merged set.
@@ -639,7 +639,7 @@ impl AudioService {
                 }
                 if !entry.register(consumer, Interest::default(), drop_tx).await {
                     if direction == Direction::Talk {
-                        entry.release_talk(consumer).await;
+                        self.release_talk_broadcast(entry, consumer).await;
                     }
                     return Attach::Full;
                 }
@@ -687,7 +687,7 @@ impl AudioService {
             }
             Err(e) => {
                 if direction == Direction::Talk {
-                    entry.release_talk(consumer).await;
+                    self.release_talk_broadcast(entry, consumer).await;
                 }
                 Attach::Fault(e.message)
             }
@@ -703,8 +703,11 @@ impl AudioService {
         direction: Direction,
     ) {
         if direction == Direction::Talk {
+            let was_owner = entry.owns_talk(consumer).await;
             entry.release_talk(consumer).await;
-            self.broadcast_caps(entry).await;
+            if was_owner {
+                self.broadcast_caps(entry).await;
+            }
         }
         if direction == Direction::Listen {
             entry.release_listen(consumer).await;
@@ -745,6 +748,13 @@ impl AudioService {
         }
     }
 
+    /// Release a consumer's tentative/held talk lock on an attach
+    /// fault + truthfully broadcast the resulting free state.
+    async fn release_talk_broadcast(&self, entry: &Arc<AudioEntry>, consumer: ConsumerId) {
+        entry.release_talk(consumer).await;
+        self.broadcast_caps(entry).await;
+    }
+
     /// `caps` broadcast to every attached consumer — current session
     /// caps + persisted ∪ session marks + live lock state.
     async fn broadcast_caps(&self, entry: &Arc<AudioEntry>) {
@@ -770,7 +780,7 @@ impl AudioService {
         };
         if !valid {
             open.session.release_talk().await;
-            entry.release_talk(consumer).await;
+            self.release_talk_broadcast(entry, consumer).await;
             return Err(Attach::Retryable("talk unavailable in session".to_owned()));
         }
         match outcome {
@@ -779,13 +789,13 @@ impl AudioService {
                 Ok(())
             }
             TalkClaim::Busy => {
-                entry.release_talk(consumer).await;
+                self.release_talk_broadcast(entry, consumer).await;
                 Err(Attach::Retryable(
                     "talk busy — another talker active".to_owned(),
                 ))
             }
             TalkClaim::Unreachable => {
-                entry.release_talk(consumer).await;
+                self.release_talk_broadcast(entry, consumer).await;
                 Err(Attach::Retryable("talk unavailable in session".to_owned()))
             }
             TalkClaim::Refused => {
@@ -1353,6 +1363,71 @@ mod tests {
         assert!(!e.talk_owned().await);
         assert_eq!(e.consumer_count().await, 1);
         assert_eq!(sess.closed.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn absent_interest_talk_end_is_noop() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctrl = match svc
+            .attach(&e, &mid(), 1, Direction::Listen, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(_, _, rx) => rx,
+            other => panic!("expected open, got {other:?}"),
+        };
+        svc.remove_direction(&e, 1, Direction::Talk).await;
+        assert!(ctrl.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn lazy_claim_failure_broadcasts_talk_free_to_busy_waiter() {
+        let sess = lazy_session(TalkClaim::Unreachable);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *sess.lazy.as_ref().unwrap().gate.lock().await = Some(gate.clone());
+        let client = stub_client(sess.clone());
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let svc_first = svc.clone();
+        let e_first = e.clone();
+        let drop_first = drop_tx.clone();
+        let first = tokio::spawn(async move {
+            svc_first
+                .attach(&e_first, &mid(), 1, Direction::Talk, &[], &drop_first)
+                .await
+        });
+        for _ in 0..100 {
+            if sess.lazy.as_ref().unwrap().claims.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sess.lazy.as_ref().unwrap().claims.load(Ordering::SeqCst), 1);
+
+        let mut busy_ctrl = match svc
+            .attach(&e, &mid(), 2, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Busy(rx) => rx,
+            other => panic!("expected busy, got {other:?}"),
+        };
+        gate.notify_one();
+        match first.await.unwrap() {
+            Attach::Retryable(_) => {}
+            other => panic!("expected Retryable, got {other:?}"),
+        }
+        let msg = tokio::time::timeout(Duration::from_secs(2), busy_ctrl.recv())
+            .await
+            .expect("claim-fail release caps within 2s")
+            .expect("ctrl channel");
+        let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(v["type"], "caps");
+        assert_eq!(v["talkFree"], true);
     }
 
     #[tokio::test]
