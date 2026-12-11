@@ -1364,11 +1364,18 @@ async fn pacer(client: Option<Arc<RtspClient>>, state: Arc<TalkShared>) {
             let enc = t.enc.encode_block(&block);
             let seq = t.seq;
             t.seq = t.seq.wrapping_add(1);
-            let ideal_next = t.next_send + V380_BLOCK_PERIOD;
-            t.next_send = if ideal_next < now {
+            // The cadence chain anchors at the first send, ⊥ the
+            // claim-install instant — otherwise a backlog burst right
+            // after install collapses the first inter-block gap.
+            t.next_send = if seq == 0 {
                 now + V380_BLOCK_PERIOD
             } else {
-                ideal_next
+                let ideal_next = t.next_send + V380_BLOCK_PERIOD;
+                if ideal_next < now {
+                    now + V380_BLOCK_PERIOD
+                } else {
+                    ideal_next
+                }
             };
             let claim_gen = lazy.claim_gen.load(Ordering::Relaxed);
             if t.conn.send_talk_block(&enc, seq).await.is_err() {
@@ -3440,6 +3447,44 @@ mod tests {
             kill,
             _task: task,
         })
+    }
+
+    /// Backlog burst right at claim completion must still hold the
+    /// realtime cadence: the pacing chain anchors at the first send,
+    /// ⊥ the claim-install instant — otherwise the first inter-block
+    /// gap can collapse to one or two ticks.
+    #[tokio::test]
+    async fn v380_first_gap_holds_cadence_under_burst() {
+        let _g = PORT_8800.lock().await;
+        let Some(mut v) = v380_talk_stub(1001).await else {
+            return;
+        };
+        let st = stub_scripted(|_| "200 OK", RECV_SDP_V380, 60).await;
+        let client = RtspAudioClient::new(url_creds(st.port), None, v380_cfg());
+        let sess = client.open(true).await.unwrap();
+        assert!(matches!(sess.claim_talk().await, TalkClaim::Ready));
+        // Burst: several blocks worth of PCM lands immediately after
+        // the claim completes — the worst case for anchor drift.
+        for _ in 0..20 {
+            sess.talk(&[1000_i16; 160]).await.unwrap();
+        }
+        let mut last_at = None;
+        for _ in 0..3_u8 {
+            let f = tokio::time::timeout(Duration::from_secs(2), v.frames.recv())
+                .await
+                .expect("a 180 block within 2s")
+                .expect("frame channel open");
+            let at = tokio::time::Instant::now();
+            if let Some(prev) = last_at {
+                let gap = at.duration_since(prev);
+                assert!(
+                    gap >= Duration::from_millis(53),
+                    "inter-block gap must hold >= 53 ms (63.125 - half tick): {gap:?}"
+                );
+            }
+            last_at = Some(at);
+            assert_eq!(u32::from_le_bytes(f[0..4].try_into().unwrap()), 180);
+        }
     }
 
     /// Claim success ⇒ `180` blocks stream onto the claim conn —
