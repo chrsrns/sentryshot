@@ -878,8 +878,10 @@ async fn probe_vigi(url: &url::Url, marks: &mut Vec<(Direction, FaultClass)>) ->
     let Some(host) = url.host_str().map(str::to_owned) else {
         return VigiOut::Unreachable;
     };
-    let user = url.username().to_owned();
-    let pass = url.password().unwrap_or("").to_owned();
+    let user = crate::decode_userinfo(url.username());
+    let pass = url
+        .password()
+        .map_or_else(String::new, crate::decode_userinfo);
     match crate::vigi::VigiTalk::connect(&host, &user, &pass).await {
         crate::vigi::VigiProbe::Ready(_) | crate::vigi::VigiProbe::Busy => {
             marks.retain(|(d, _)| *d != Direction::Talk);
@@ -961,8 +963,10 @@ async fn probe_v380(
     let Some(host) = url.host_str().map(str::to_owned) else {
         return V380Out::Unanswered;
     };
-    let rtsp_user = url.username();
-    let rtsp_pass = url.password().unwrap_or("");
+    let rtsp_user = crate::decode_userinfo(url.username());
+    let rtsp_pass = url
+        .password()
+        .map_or_else(String::new, crate::decode_userinfo);
     // V246 empty-creds posture — nothing to authenticate with.
     if rtsp_user.is_empty() && rtsp_pass.is_empty() && cfg.user.is_none() {
         return V380Out::Skipped;
@@ -983,20 +987,20 @@ async fn probe_v380(
             return V380Out::Unanswered;
         };
         let soap = onvif::SoapClient::new();
-        let creds = (!rtsp_user.is_empty()).then_some((rtsp_user, rtsp_pass));
+        let creds = (!rtsp_user.is_empty()).then_some((rtsp_user.as_str(), rtsp_pass.as_str()));
         let Some(id) = crate::v380::derive_device_id(&soap, &xaddr, creds, bound).await else {
             return V380Out::Unanswered;
         };
         id
     };
     let channel = crate::v380::channel_from_path(url.path());
-    let users = crate::v380::username_candidates(cfg.user.as_deref(), rtsp_user);
+    let users = crate::v380::username_candidates(cfg.user.as_deref(), &rtsp_user);
     let Some(bound) = remaining(Duration::from_millis(500)) else {
         return V380Out::Unanswered; // mid-arm budget exhaustion
     };
     let Ok(Ok((_conn, user, resp))) = tokio::time::timeout(
         bound,
-        crate::v380::V380Conn::login_viable(&host, device_id, &users, rtsp_pass),
+        crate::v380::V380Conn::login_viable(&host, device_id, &users, &rtsp_pass),
     )
     .await
     else {
@@ -1016,7 +1020,7 @@ async fn probe_v380(
                     host,
                     device_id,
                     user,
-                    pass: rtsp_pass.to_owned(),
+                    pass: rtsp_pass.clone(),
                     channel,
                     version: resp.version,
                 },
@@ -4171,9 +4175,12 @@ mod tests {
                     host = url.host_str().map(str::to_owned);
                 }
                 if pass.is_none() {
-                    pass = url.password().filter(|p| !p.is_empty()).map(str::to_owned);
+                    pass = url
+                        .password()
+                        .filter(|p| !p.is_empty())
+                        .map(crate::decode_userinfo);
                 }
-                rtsp_user = url.username().to_owned();
+                rtsp_user = crate::decode_userinfo(url.username());
                 cfg_user = cfg
                     .get("audio")
                     .and_then(|a| a.get("v380User"))

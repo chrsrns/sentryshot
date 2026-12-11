@@ -29,6 +29,7 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "io-util"] }
 url.workspace = true
 aes = "0.8"
+percent-encoding = "2.3.1"
 
 
 [dev-dependencies]

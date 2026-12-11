@@ -278,3 +278,22 @@ pub trait AudioClient: Send + Sync {
 pub type ArcAudioClient = Arc<dyn AudioClient>;
 /// Shared session handle held by consumers + service entry.
 pub type ArcAudioSession = Arc<dyn AudioSession>;
+
+/// Percent-decode URL userinfo. `url::Url::username()` /
+/// `password()` return percent-encoded forms; wire auth
+/// (RTSP digest, V380 `1167`, ONVIF WSSE) needs the decoded
+/// bytes — same class as the ingest creds fix.
+pub(crate) fn decode_userinfo(s: &str) -> String {
+    percent_encoding::percent_decode_str(s)
+        .decode_utf8()
+        .map_or_else(|_| s.to_owned(), |d| d.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn url_userinfo_percent_decodes() {
+        assert_eq!("p@ss/word", crate::decode_userinfo("p%40ss%2Fword"));
+        assert_eq!("plain", crate::decode_userinfo("plain"));
+    }
+}

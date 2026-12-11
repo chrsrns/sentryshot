@@ -114,6 +114,7 @@ dependencies = [
  "common",
  "md5",
  "onvif",
+ "percent-encoding",
  "pretty_assertions",
  "rand 0.9.0",
  "serde",
