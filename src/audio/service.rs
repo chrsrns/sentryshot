@@ -112,6 +112,9 @@ pub struct AudioEntry {
     /// Installed-claim generation owned by `talk_owner` — scopes
     /// claim-death releases (V275).
     claim_gen: Mutex<Option<u64>>,
+    /// Death observed after install but before attach registration —
+    /// replayed only if the completed claim generation matches.
+    pending_talk_death: Mutex<Option<u64>>,
     consumers: Mutex<HashMap<ConsumerId, Consumer>>,
 }
 
@@ -128,6 +131,7 @@ impl AudioEntry {
             persisted: Mutex::new(HashSet::new()),
             ctrl_tx: broadcast::channel(16).0,
             claim_gen: Mutex::new(None),
+            pending_talk_death: Mutex::new(None),
             consumers: Mutex::new(HashMap::new()),
         }
     }
@@ -167,6 +171,7 @@ impl AudioEntry {
         if *owner == Some(consumer) {
             *owner = None;
             *self.claim_gen.lock().await = None;
+            *self.pending_talk_death.lock().await = None;
             drop(owner);
             // V275 — active `:8800` release + queue flush ∀ paths.
             if let SessionSlot::Open(open) = &*self.slot.read().await {
@@ -357,12 +362,31 @@ impl AudioEntry {
             _ => None,
         }
     }
+    /// Record the generation for a completed claim install. A death
+    /// already observed for that generation is replayed; a stale
+    /// pre-registration death remains inert because generation mismatch
+    /// means its claim was superseded.
+    async fn record_claim_gen(&self, claim_gen: u64) {
+        *self.claim_gen.lock().await = Some(claim_gen);
+        let replay = {
+            let mut pending = self.pending_talk_death.lock().await;
+            pending.take() == Some(claim_gen)
+        };
+        if replay {
+            self.talker_died(claim_gen).await;
+        }
+    }
+
     /// Claim-scoped talker death (V275) — drop the dead claim's
     /// lock + interest (⊥ mark, ⊥ session-fatal); the RTSP session
     /// survives for listen. Generation-scoped: a superseded claim's
     /// late fault ⊥ revokes a new owner.
     async fn talker_died(&self, claim_gen: u64) {
-        if *self.claim_gen.lock().await != Some(claim_gen) {
+        let registered = *self.claim_gen.lock().await;
+        if registered != Some(claim_gen) {
+            if registered.is_none() {
+                *self.pending_talk_death.lock().await = Some(claim_gen);
+            }
             return;
         }
         let Some(owner) = *self.talk_owner.lock().await else {
@@ -833,8 +857,12 @@ impl AudioService {
         }
         match outcome {
             TalkClaim::Ready => {
-                *entry.claim_gen.lock().await = Some(open.session.talk_gen());
-                Ok(())
+                entry.record_claim_gen(open.session.talk_gen()).await;
+                if entry.owns_talk(consumer).await {
+                    Ok(())
+                } else {
+                    Err(Attach::Retryable("talk unavailable in session".to_owned()))
+                }
             }
             TalkClaim::Busy => {
                 self.release_talk_broadcast(entry, consumer).await;
@@ -2184,6 +2212,40 @@ mod tests {
             saw_free |= v["type"] == "caps" && v["talkFree"] == true;
         }
         assert!(saw_free, "detach must broadcast talkFree true before teardown");
+    }
+
+    /// A lazy talker can die after install but before attach records
+    /// the claim generation. The early death must be replayed when
+    /// registration completes rather than dropped as a generation
+    /// mismatch.
+    #[tokio::test]
+    async fn talk_death_before_generation_registration_is_not_lost() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        e.register(
+            1,
+            Interest {
+                listen: false,
+                talk: true,
+            },
+            &drop_tx,
+        )
+        .await;
+        assert!(e.try_take_talk(1).await);
+        e.talker_died(7).await;
+        assert!(
+            e.owns_talk(1).await,
+            "unregistered early death must stay pending, not revoke blindly"
+        );
+        e.record_claim_gen(7).await;
+        assert!(!e.owns_talk(1).await, "registered pending death revokes owner");
+        assert!(
+            !e.has_interest(1).await,
+            "registered pending death removes talk interest"
+        );
     }
 
     /// One websocket consumer can hold both directions. Attaching

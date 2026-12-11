@@ -1501,6 +1501,7 @@ impl AudioSession for RtspSession {
                 return TalkClaim::Ready;
             }
             lazy.claiming.store(true, Ordering::Relaxed);
+            lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
             let claim = LazyV380::claim(&lazy.claim).await;
             lazy.claiming.store(false, Ordering::Relaxed);
             return match claim {
@@ -1515,7 +1516,6 @@ impl AudioSession for RtspSession {
                         enc: crate::v380::ImaEncoder::new(),
                         next_send: tokio::time::Instant::now(),
                     });
-                    lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
                     TalkClaim::Ready
                 }
                 // ∀ non-`1001` `477`/login result = availability, ⊥
@@ -1533,6 +1533,7 @@ impl AudioSession for RtspSession {
             return TalkClaim::Ready;
         }
         lazy.claiming.store(true, Ordering::Relaxed);
+        lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
         let probe =
             crate::vigi::VigiTalk::connect(&lazy.claim.host, &lazy.claim.user, &lazy.claim.pass)
                 .await;
@@ -1543,7 +1544,6 @@ impl AudioSession for RtspSession {
                     return TalkClaim::Unreachable;
                 }
                 *lazy.slot.lock().await = Some(t);
-                lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
                 TalkClaim::Ready
             }
             crate::vigi::VigiProbe::Busy => TalkClaim::Busy,
