@@ -144,6 +144,12 @@ impl AudioEntry {
         self.session_marks.lock().await.iter().cloned().collect()
     }
 
+    /// Last-seen persisted mark mirror — oracle healing purges this
+    /// before attach composes the direct grant caps.
+    pub async fn persisted_marks(&self) -> Vec<String> {
+        self.persisted.lock().await.iter().cloned().collect()
+    }
+
     /// `talk` interest granted to this consumer iff the lock is free
     /// — ownership is recorded before the session op so concurrent
     /// presses resolve first-come.
@@ -363,6 +369,10 @@ impl AudioEntry {
             return;
         };
         self.release_talk(owner).await;
+        // Truthful free state must reach busy subscribers before a
+        // sole owner's interest removal can close the session and
+        // collapse caps to all-false.
+        self.broadcast_caps().await;
         if self.has_interest(owner).await && !self.remove_interest(owner, Direction::Talk).await {
             self.detach(owner).await;
         }
@@ -754,10 +764,14 @@ impl AudioService {
     /// WS-close path — release talk, remove consumer, close-if-idle.
     pub async fn detach(&self, entry: &Arc<AudioEntry>, consumer: ConsumerId) {
         let was_owner = entry.owns_talk(consumer).await;
-        entry.detach(consumer).await;
         if was_owner {
-            self.broadcast_caps(entry).await;
+            // Release + broadcast while the live session is still
+            // installed; entry.detach may be the final interest drop
+            // and close it, which would otherwise report talkFree:false.
+            entry.release_talk(consumer).await;
+            entry.broadcast_caps().await;
         }
+        entry.detach(consumer).await;
     }
 
     /// Revoke a held talk lock + the owner's talk interest —
@@ -912,6 +926,12 @@ impl AudioService {
             Ok(open) => SessionSlot::Open(open.clone()),
             Err(_) => SessionSlot::Closed,
         };
+        if matches!(&outcome.0, Ok(_)) {
+            // The do_open-time broadcast necessarily predates slot
+            // install; repeat it now so existing subscribers receive
+            // truthful served caps and healed mark state.
+            entry.broadcast_caps().await;
+        }
         match outcome.0 {
             Ok(open) => Ok(open),
             Err(e) => Err(e),
@@ -2088,6 +2108,83 @@ mod tests {
     }
 
 
+
+
+    /// Oracle-healed persisted marks produce truthful post-install
+    /// caps: consumers must not retain a stale unsupported mark or a
+    /// pre-install all-false caps shape.
+    #[tokio::test]
+    async fn served_mark_heal_broadcasts_installed_caps() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let mut ctrl = e.ctrl_tx.subscribe();
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(
+                &e,
+                &mid(),
+                1,
+                Direction::Talk,
+                &["listen".to_owned()],
+                &drop_tx,
+            )
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected open, got {other:?}"),
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut healed = false;
+        while tokio::time::Instant::now() < deadline && !healed {
+            let Ok(msg) = tokio::time::timeout_at(deadline, ctrl.recv()).await else {
+                break;
+            };
+            let Ok(msg) = msg else { continue };
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            if v["type"] == "caps" {
+                healed = v["listen"] == true
+                    && v["talk"] == true
+                    && !v["unsupported"]
+                        .as_array()
+                        .is_some_and(|m| m.iter().any(|x| x == "listen"));
+            }
+        }
+        assert!(healed, "post-install caps must report served directions without healed mark");
+    }
+
+    /// Sole-owner WS detach broadcasts a truthful free lock before
+    /// idle teardown can collapse caps to all-false.
+    #[tokio::test]
+    async fn sole_owner_detach_broadcasts_talk_free_before_teardown() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let mut ctrl = e.ctrl_tx.subscribe();
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected open, got {other:?}"),
+        }
+        while ctrl.try_recv().is_ok() {}
+        svc.detach(&e, 1).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut saw_free = false;
+        while tokio::time::Instant::now() < deadline && !saw_free {
+            let Ok(msg) = tokio::time::timeout_at(deadline, ctrl.recv()).await else {
+                break;
+            };
+            let Ok(msg) = msg else { continue };
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            saw_free |= v["type"] == "caps" && v["talkFree"] == true;
+        }
+        assert!(saw_free, "detach must broadcast talkFree true before teardown");
+    }
 
     /// One websocket consumer can hold both directions. Attaching
     /// the second direction preserves the first; stopping the second

@@ -1515,7 +1515,7 @@ async fn attach_direction(
         audio::Attach::Open(caps, _pcm, rx) => {
             *ctrl_rx = Some(rx);
             // `caps` — grant/report: merged mark set + lock state.
-            let mut marks: Vec<String> = config.config().audio.unsupported().to_vec();
+            let mut marks: Vec<String> = e.persisted_marks().await;
             marks.extend(e.session_marks().await);
             marks.sort();
             marks.dedup();
