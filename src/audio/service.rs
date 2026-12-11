@@ -616,6 +616,20 @@ impl AudioService {
         let outcome = self.ensure_open(entry, consumer, want_talk).await;
         match outcome {
             Ok(open) => {
+                // A joined/returned open is grantable only while it is
+                // still the live slot session. Teardown/key replacement
+                // invalidates the outcome before caps or interest install.
+                let current = {
+                    let slot = entry.slot.read().await;
+                    matches!(&*slot, SessionSlot::Open(o) if Arc::ptr_eq(o, &open))
+                        && !open.session.dead()
+                };
+                if !current {
+                    if direction == Direction::Talk {
+                        self.release_talk_broadcast(entry, consumer).await;
+                    }
+                    return Attach::Retryable(format!("{name} unavailable in session"));
+                }
                 // Session usable for the direction? A listen-only open
                 // can't serve talk (sendonly ⊥ addable mid-session).
                 let serves = match direction {
@@ -626,9 +640,14 @@ impl AudioService {
                     if direction == Direction::Talk {
                         self.release_talk_broadcast(entry, consumer).await;
                     }
-                    // Direction faulted during open — mark surfaced via
-                    // `error`; caps ctrl reports the merged set.
-                    return Attach::Fault(format!("{name} unavailable in session"));
+                    // Direction faulted during open — prefer the exact
+                    // open advisory over the generic unavailable string;
+                    // caps ctrl reports the merged set.
+                    return Attach::Fault(
+                        open.session
+                            .open_advisory()
+                            .unwrap_or_else(|| format!("{name} unavailable in session")),
+                    );
                 }
                 // V275 — lazily-claimed talker: the exclusive lock
                 // is held; run the `:8800` handshake pre-register.
@@ -667,16 +686,24 @@ impl AudioService {
                 }
                 if new_listen {
                     open.session.note_listen(1).await;
-                    if open.session.claim_listen().await.is_err() {
-                        _ = entry.ctrl_tx.send(
-                            serde_json::json!({
-                                "type": "error",
-                                "direction": "listen",
-                                "message": "listen unavailable",
-                            })
-                            .to_string(),
-                        );
-                    }
+                    // Claim installation is asynchronous: a wedged V380
+                    // handshake must not hold the websocket attach hostage.
+                    // The consumer is already subscribed, so a later fault
+                    // still reaches its ctrl stream.
+                    let session = open.session.clone();
+                    let ctrl_tx = entry.ctrl_tx.clone();
+                    tokio::spawn(async move {
+                        if session.claim_listen().await.is_err() {
+                            _ = ctrl_tx.send(
+                                serde_json::json!({
+                                    "type": "error",
+                                    "direction": "listen",
+                                    "message": "listen unavailable",
+                                })
+                                .to_string(),
+                            );
+                        }
+                    });
                 }
                 let pcm = if direction == Direction::Listen {
                     entry.subscribe_pcm().await
@@ -1087,6 +1114,7 @@ mod tests {
         interest: std::sync::atomic::AtomicI64,
         fault: bool,
         bad_tx: watch::Sender<bool>,
+        gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     }
 
     struct StubSession {
@@ -1183,6 +1211,10 @@ mod tests {
                 return Ok(());
             };
             l.claims.fetch_add(1, Ordering::SeqCst);
+            let gate = l.gate.lock().await.clone();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
             if l.fault {
                 Err(Error::Protocol("claim refused".into()))
             } else {
@@ -1191,6 +1223,10 @@ mod tests {
         }
         fn bad_listen_rx(&self) -> Option<watch::Receiver<bool>> {
             self.lazy_listen.as_ref().map(|l| l.bad_tx.subscribe())
+        }
+        fn dead(&self) -> bool {
+            let rx = self.dead_rx();
+            *rx.borrow()
         }
     }
 
@@ -1292,6 +1328,7 @@ mod tests {
                 interest: std::sync::atomic::AtomicI64::new(0),
                 fault,
                 bad_tx: watch::channel(false).0,
+                gate: Mutex::new(None),
             }),
             advisory: None,
         })
@@ -2043,6 +2080,90 @@ mod tests {
         assert!(e.session_marks.lock().await.is_empty(), "⊥ mark");
     }
 
+
+    /// A dead/replaced open never grants talk: the tentative lock
+    /// unwinds and the attach surfaces a retryable session error.
+    #[tokio::test]
+    async fn dead_open_session_faults_talk_attach() {
+        let sess = ok_session(true, true);
+        let (dead_tx, dead_rx) = watch::channel(false);
+        *sess.dead.lock().unwrap() = Some(dead_rx);
+        let client = stub_client(sess.clone());
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (pcm_tx, _) = broadcast::channel(1);
+        let open = Arc::new(OpenSession {
+            session: sess.clone(),
+            caps: sess.caps(),
+            pcm_tx,
+            _pump: tokio::spawn(async {}),
+            _death_watch: tokio::spawn(async {}),
+        });
+        *e.slot.write().await = SessionSlot::Open(open);
+        dead_tx.send(true).unwrap();
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let attach = svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await;
+        assert!(
+            matches!(attach, Attach::Retryable(ref msg) if msg.contains("talk unavailable")),
+            "{attach:?}"
+        );
+        assert!(!e.talk_owned().await, "dead-session grant must release the lock");
+    }
+
+    /// An all-caps-faulted open with an operator advisory carries
+    /// that exact explanation through the direction fault (⊥ the
+    /// generic unavailable string).
+    #[tokio::test]
+    async fn caps_fault_uses_open_advisory() {
+        let sess = advisory_session("v380 dialect >=31: AES-media unavailable");
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Fault(msg) => assert_eq!(
+                msg, "v380 dialect >=31: AES-media unavailable",
+                "fault must preserve the operator advisory"
+            ),
+            other => panic!("expected fault, got {other:?}"),
+        }
+    }
+
+    /// A wedged listen claim never stalls the websocket attach: the
+    /// consumer attaches to the parked broadcast, while the async
+    /// claim fault still errors the ctrl.
+    #[tokio::test]
+    async fn wedged_listen_claim_does_not_stall_attach() {
+        let sess = listen_lazy_session(true);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *sess.lazy_listen.as_ref().unwrap().gate.lock().await = Some(gate.clone());
+        let client = stub_client(sess.clone());
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let attach = tokio::time::timeout(
+            Duration::from_millis(100),
+            svc.attach(&e, &mid(), 1, Direction::Listen, &[], &drop_tx),
+        )
+        .await
+        .expect("attach must not await the listen claim");
+        let mut ctrl = match attach {
+            Attach::Open(.., ctrl) => ctrl,
+            other => panic!("expected open, got {other:?}"),
+        };
+        gate.notify_one();
+        let msg = tokio::time::timeout(Duration::from_secs(2), ctrl.recv())
+            .await
+            .expect("claim fault ctrl within 2s")
+            .expect("ctrl channel");
+        assert!(msg.contains("listen unavailable"), "{msg}");
+    }
+
     /// V280 — a non-fatal open verdict errors the ctrl once per
     /// attach (the `do_open` broadcast precedes this consumer's
     /// subscribe, so `attach` re-emits).
@@ -2087,7 +2208,13 @@ mod tests {
             other => panic!("expected open, got {other:?}"),
         }
         let l = sess.lazy_listen.as_ref().unwrap();
-        assert_eq!(l.claims.load(Ordering::SeqCst), 1);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while l.claims.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first async claim within 2s");
         svc.detach(&e, 1).await;
         assert_eq!(
             l.interest.load(Ordering::SeqCst),
@@ -2101,7 +2228,13 @@ mod tests {
             Attach::Open(..) => {}
             other => panic!("expected open, got {other:?}"),
         }
-        assert_eq!(l.claims.load(Ordering::SeqCst), 2, "re-attach re-claims");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while l.claims.load(Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("re-attach re-claims within 2s");
         svc.detach(&e, 2).await;
     }
 
