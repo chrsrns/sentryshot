@@ -1006,6 +1006,7 @@ impl AudioService {
         let mut dead_rx = session.dead_rx();
         let mut talk_dead_rx = session.talk_dead_rx();
         let mut bad_listen_rx = session.bad_listen_rx();
+        let mut last_talk_death: Option<u64> = None;
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -1021,8 +1022,12 @@ impl AudioService {
                     }
                     r = async {
                         match &mut talk_dead_rx {
+                            // Wait for a generation CHANGE — a nonzero
+                            // stale value satisfies `!= 0` forever and
+                            // would hot-spin the watcher after the
+                            // first death.
                             Some(rx) => rx
-                                .wait_for(|g| *g != 0)
+                                .wait_for(|g| *g != 0 && Some(*g) != last_talk_death)
                                 .await
                                 .map(|g| *g),
                             None => std::future::pending().await,
@@ -1030,6 +1035,7 @@ impl AudioService {
                     } => {
                         match r {
                             Ok(claim_gen) => {
+                                last_talk_death = Some(claim_gen);
                                 if let Some(e) = weak.upgrade() {
                                     e.talker_died(claim_gen).await;
                                 }

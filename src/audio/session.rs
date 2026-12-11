@@ -1478,7 +1478,9 @@ impl AudioSession for RtspSession {
                 vec![("Session", &self.session_id)]
             };
             if let Some(c) = &self.client {
-                let _ = c.request("TEARDOWN", &self.control, &extra).await;
+                // Bounded wait — a silent-but-open peer must not stall
+                // the active `:8800` release behind it (B122 posture).
+                let _ = timed(c.request("TEARDOWN", &self.control, &extra)).await;
             }
         }
         for task in self.tasks.lock().await.drain(..) {
@@ -1966,6 +1968,12 @@ mod tests {
                 };
                 if tx.send(head.clone()).await.is_err() {
                     break;
+                }
+                // Empty status = the peer stonewalls this method —
+                // socket held open, reply never written.
+                if status.is_empty() {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    continue;
                 }
                 let r = reply(&head, status, &extra, body);
                 if wr.write_all(r.as_bytes()).await.is_err() {
@@ -3447,6 +3455,30 @@ mod tests {
             kill,
             _task: task,
         })
+    }
+
+    /// A silent-but-open peer must not stall session close behind
+    /// an unanswered TEARDOWN — the active-close posture (talker
+    /// release, task aborts) waits on a bounded request only.
+    #[tokio::test]
+    async fn close_completes_when_peer_stonewalls_teardown() {
+        let st = stub_scripted(
+            |head| {
+                if head.starts_with("TEARDOWN") {
+                    ""
+                } else {
+                    "200 OK"
+                }
+            },
+            RECV_SDP_V380,
+            60,
+        )
+        .await;
+        let client = RtspAudioClient::new(url(st.port), None, v380_cfg());
+        let sess = client.open(false).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(REQ_TIMEOUT.as_secs() + 3), sess.close())
+            .await
+            .expect("close must complete despite a stonewalled TEARDOWN");
     }
 
     /// Backlog burst right at claim completion must still hold the
