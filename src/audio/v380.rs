@@ -168,7 +168,7 @@ impl V380Conn {
         pkt[12..16].copy_from_slice(&channel.to_le_bytes());
         self.write_all(&pkt).await?;
         let mut resp = [0_u8; 64];
-        let n = self.read_some(&mut resp).await?;
+        let n = self.read_min(&mut resp, 8).await?;
         if n < 8 || u32::from_le_bytes(resp[0..4].try_into().expect("4B")) != CMD_TALK_RESP {
             return Err(Error::Protocol("bad talk-open reply".into()));
         }
@@ -204,7 +204,7 @@ impl V380Conn {
         pkt[32] = tail;
         self.write_all(&pkt).await?;
         let mut resp = [0_u8; 64];
-        let n = self.read_some(&mut resp).await?;
+        let n = self.read_min(&mut resp, 10).await?;
         if n < 10 || u32::from_le_bytes(resp[0..4].try_into().expect("4B")) != CMD_STREAM_RESP {
             return Err(Error::Protocol(format!(
                 "bad stream-open reply n={n} head={:02x?}",
@@ -280,6 +280,20 @@ impl V380Conn {
             .await
             .map_err(|_| Error::Timeout("v380 read"))?
             .map_err(Error::from)
+    }
+
+    /// Accumulate until `min` bytes arrive or EOF — TCP segmentation
+    /// carries no application-message significance.
+    async fn read_min(&mut self, out: &mut [u8], min: usize) -> Result<usize, Error> {
+        let mut n = 0;
+        while n < min {
+            let r = self.read_some(&mut out[n..]).await?;
+            if r == 0 {
+                break;
+            }
+            n += r;
+        }
+        Ok(n)
     }
 
     pub(crate) async fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
@@ -938,6 +952,45 @@ mod tests {
             CMD_STREAM_START
         );
         assert_eq!(u16::from_le_bytes(start[4..6].try_into().unwrap()), 0x3001);
+    }
+
+    #[tokio::test]
+    async fn talk_open_accepts_fragmented_reply() {
+        let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("127.0.0.1:{}", lis.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (mut s, _) = lis.accept().await.unwrap();
+            let mut got = vec![0_u8; 85];
+            s.read_exact(&mut got).await.unwrap();
+            let mut resp = [0_u8; 16];
+            resp[0..4].copy_from_slice(&CMD_TALK_RESP.to_le_bytes());
+            resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
+            s.write_all(&resp[..4]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            s.write_all(&resp[4..]).await.unwrap();
+        });
+        let mut conn = test_conn(&host).await;
+        assert_eq!(conn.talk_open(1, 2, 0).await.unwrap(), 1001);
+    }
+
+    #[tokio::test]
+    async fn stream_open_accepts_fragmented_reply() {
+        let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("127.0.0.1:{}", lis.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (mut s, _) = lis.accept().await.unwrap();
+            let mut got = vec![0_u8; 256];
+            s.read_exact(&mut got).await.unwrap();
+            let mut resp = [0_u8; 32];
+            resp[0..4].copy_from_slice(&CMD_STREAM_RESP.to_le_bytes());
+            resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
+            resp[8..10].copy_from_slice(&20_u16.to_le_bytes());
+            s.write_all(&resp[..5]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            s.write_all(&resp[5..]).await.unwrap();
+        });
+        let mut conn = test_conn(&host).await;
+        assert_eq!(conn.stream_open(1, 2, 0, 3).await.unwrap(), (1001, 20));
     }
 
     #[tokio::test]
