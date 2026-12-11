@@ -72,6 +72,27 @@ fn push_talk_chunk(q: &mut VecDeque<PcmChunk>, pcm: &[i16]) {
     }
     q.push_back(incoming.to_vec());
 }
+
+/// Take exactly up to `n` samples in queue order, splitting the front
+/// chunk when needed. V380 assembles blocks directly from the bounded
+/// queue so no hidden staging buffer can exceed the 400 ms posture.
+fn take_talk_samples(q: &mut VecDeque<PcmChunk>, n: usize) -> PcmChunk {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let need = n - out.len();
+        let Some(front) = q.front_mut() else {
+            break;
+        };
+        if front.len() <= need {
+            out.append(front);
+            q.pop_front();
+        } else {
+            out.extend(front.drain(..need));
+        }
+    }
+    out
+}
+
 /// Listen broadcast depth.
 const PCM_BROADCAST: usize = 16;
 
@@ -775,8 +796,6 @@ impl LazyVigi {
 /// fresh claim starts a clean predictor (V282).
 struct V380Talker {
     conn: crate::v380::V380Conn,
-    /// PCM waiting for a full 505-sample block.
-    pending: Vec<i16>,
     /// `180` seq byte — wraps.
     seq: u8,
     enc: crate::v380::ImaEncoder,
@@ -1319,17 +1338,6 @@ async fn pacer(client: Option<Arc<RtspClient>>, state: Arc<TalkShared>) {
                 drop(slot);
                 continue;
             };
-            {
-                let mut q = state.queue.lock().await;
-                while t.pending.len() < crate::v380::IMA_BLOCK_SAMPLES {
-                    let Some(mut c) = q.pop_front() else { break };
-                    t.pending.append(&mut c);
-                }
-            }
-            if t.pending.len() < crate::v380::IMA_BLOCK_SAMPLES {
-                drop(slot);
-                continue;
-            }
             const V380_BLOCK_PERIOD: Duration =
                 Duration::from_nanos(crate::v380::IMA_BLOCK_SAMPLES as u64 * 1_000_000_000 / 8_000);
             let now = tokio::time::Instant::now();
@@ -1340,7 +1348,15 @@ async fn pacer(client: Option<Arc<RtspClient>>, state: Arc<TalkShared>) {
                 drop(slot);
                 continue;
             }
-            let block: Vec<i16> = t.pending.drain(..crate::v380::IMA_BLOCK_SAMPLES).collect();
+            let block = {
+                let mut q = state.queue.lock().await;
+                if q.iter().map(Vec::len).sum::<usize>() < crate::v380::IMA_BLOCK_SAMPLES {
+                    drop(q);
+                    drop(slot);
+                    continue;
+                }
+                take_talk_samples(&mut q, crate::v380::IMA_BLOCK_SAMPLES)
+            };
             let enc = t.enc.encode_block(&block);
             let seq = t.seq;
             t.seq = t.seq.wrapping_add(1);
@@ -1511,7 +1527,6 @@ impl AudioSession for RtspSession {
                     }
                     *lazy.slot.lock().await = Some(V380Talker {
                         conn,
-                        pending: Vec::with_capacity(crate::v380::IMA_BLOCK_SAMPLES),
                         seq: 0,
                         enc: crate::v380::ImaEncoder::new(),
                         next_send: tokio::time::Instant::now(),
@@ -2343,6 +2358,25 @@ mod tests {
         q.clear();
         push_talk_chunk(&mut q, &[]);
         assert!(q.is_empty());
+    }
+
+    #[test]
+    fn v380_blocks_draw_directly_from_duration_bounded_queue() {
+        let mut q = VecDeque::new();
+        push_talk_chunk(&mut q, &[1_i16; TALK_QUEUE_SAMPLES]);
+        let block = take_talk_samples(&mut q, crate::v380::IMA_BLOCK_SAMPLES);
+        assert_eq!(block.len(), crate::v380::IMA_BLOCK_SAMPLES);
+        assert!(block.iter().all(|sample| *sample == 1));
+        assert_eq!(
+            q.iter().map(Vec::len).sum::<usize>(),
+            TALK_QUEUE_SAMPLES - crate::v380::IMA_BLOCK_SAMPLES
+        );
+
+        // Hostile oversized input after partial drain still enters the
+        // one authoritative bounded queue; no hidden staging buffer can
+        // aggregate past 400 ms.
+        push_talk_chunk(&mut q, &[2_i16; TALK_QUEUE_SAMPLES]);
+        assert_eq!(q.iter().map(Vec::len).sum::<usize>(), TALK_QUEUE_SAMPLES);
     }
 
     #[tokio::test]
