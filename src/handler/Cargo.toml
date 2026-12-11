@@ -44,5 +44,7 @@ tokio-util.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+futures-util = "0.3.30"
 pretty_assertions.workspace = true
 test-case.workspace = true
+tokio-tungstenite = "0.26.2"

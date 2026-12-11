@@ -1529,7 +1529,8 @@ async fn attach_direction(
                 })
                 .to_string()
                 .into(),
-            ));
+            ))
+            .await;
             Some(e.clone())
         }
         audio::Attach::Busy(rx) => {
@@ -1556,10 +1557,11 @@ async fn attach_direction(
             None
         }
         audio::Attach::Full => {
-            _ = drop_tx.send(audio::ConsumerDrop::Error(
-                "consumer bound".to_owned(),
-                1008,
-            ));
+            // Terminal attach outcomes must be written here: the
+            // caller breaks immediately on None, so deferring these
+            // frames through drop_tx would strand them unsent.
+            _ = socket.send(error_ctrl("consumer bound", None)).await;
+            _ = socket.send(close_frame(1008)).await;
             None
         }
     }

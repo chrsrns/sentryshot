@@ -655,8 +655,8 @@ mod ptz {
 #[cfg(test)]
 mod audio_tests {
     use crate::{
-        AudioRouteState, MonitorIdQuery, audio_session_handler, busy_ctrl, close_frame, error_ctrl,
-        origin_matches_host,
+        AudioRouteState, MonitorIdQuery, audio_session_handler, audio_ws_handler, busy_ctrl,
+        close_frame, error_ctrl, origin_matches_host,
     };
     use async_trait::async_trait;
     use axum::extract::{Query, State};
@@ -804,6 +804,146 @@ mod audio_tests {
             }),
             saved,
         )
+    }
+
+    struct TestSession;
+
+    #[async_trait]
+    impl audio::AudioSession for TestSession {
+        fn caps(&self) -> audio::AudioCaps {
+            audio::AudioCaps {
+                listen: true,
+                talk: true,
+            }
+        }
+        fn marks(&self) -> Vec<(audio::Direction, audio::FaultClass)> {
+            Vec::new()
+        }
+        async fn recv(&self) -> Option<audio::PcmChunk> {
+            std::future::pending().await
+        }
+        async fn talk(&self, _pcm: &[i16]) -> Result<(), audio::Error> {
+            Ok(())
+        }
+        async fn close(&self) {}
+        async fn wait_dead(&self) {
+            std::future::pending().await
+        }
+    }
+
+    struct TestClient;
+
+    #[async_trait]
+    impl audio::AudioClient for TestClient {
+        async fn open(
+            &self,
+            _want_talk: bool,
+        ) -> Result<std::sync::Arc<dyn audio::AudioSession>, audio::Error> {
+            Ok(std::sync::Arc::new(TestSession))
+        }
+    }
+
+    /// Ninth websocket consumer receives the explicit error + 1008
+    /// close promised by the excess-consumer policy before the socket
+    /// terminates.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn excess_consumer_ws_receives_error_then_1008() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{
+            client::IntoClientRequest,
+            Message as WsMessage,
+        };
+
+        let service = Arc::new(audio::AudioService::new(
+            Arc::new(|_url, _alt, _cfg| Arc::new(TestClient)),
+            Arc::new(|_id: MonitorId, _marks: Vec<String>| Box::pin(async move {})),
+            Arc::new(|_id: MonitorId, _names: Vec<String>| Box::pin(async move {})),
+        ));
+        let saved: SavedConfigs = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(AudioRouteState {
+            monitors: Arc::new(StubManager {
+                config: Mutex::new(Some(monitor_config_audio(true, &[]))),
+                saved,
+            }),
+            service: service.clone(),
+        });
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(audio_ws_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        async fn connect_ws(
+            addr: std::net::SocketAddr,
+            service: Arc<audio::AudioService>,
+        ) -> tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        > {
+            let monitor: MonitorId = "m1".to_owned().try_into().unwrap();
+            let token = service.mint_token(monitor).await;
+            let mut req = format!("ws://{addr}/?token={token}")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut().insert(
+                "Origin",
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_str(
+                    &format!("http://{addr}"),
+                )
+                .unwrap(),
+            );
+            let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            ws
+        }
+
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            let mut ws = connect_ws(addr, service.clone()).await;
+            ws.send(WsMessage::Text(r#"{"type":"listen"}"#.into()))
+                .await
+                .unwrap();
+            let first = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+                .await
+                .expect("first attach caps")
+                .expect("socket open")
+                .expect("frame");
+            assert!(
+                matches!(first, WsMessage::Text(ref t) if t.contains(r#""type":"caps"#)),
+                "first consumer attach must grant: {first:?}"
+            );
+            held.push(ws);
+        }
+
+        let mut ninth = connect_ws(addr, service).await;
+        ninth
+            .send(WsMessage::Text(r#"{"type":"listen"}"#.into()))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut saw_error = false;
+        let mut close_code = None;
+        while tokio::time::Instant::now() < deadline && close_code.is_none() {
+            let Ok(Some(frame)) = tokio::time::timeout_at(deadline, ninth.next()).await else {
+                break;
+            };
+            let Ok(frame) = frame else {
+                break;
+            };
+            match frame {
+                WsMessage::Text(text) => {
+                    saw_error |= text.contains("consumer bound");
+                }
+                WsMessage::Close(frame) => {
+                    close_code = frame.map(|f| u16::from(f.code));
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_error, "excess consumer must receive explicit error");
+        assert_eq!(close_code, Some(1008));
+        drop(held);
     }
 
     #[tokio::test]
