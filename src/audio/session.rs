@@ -780,6 +780,10 @@ struct V380Talker {
     /// `180` seq byte — wraps.
     seq: u8,
     enc: crate::v380::ImaEncoder,
+    /// Ideal next-send deadline. 505 samples at 8 kHz = 63.125 ms;
+    /// the 20 ms pacer may round to the nearest tick but never drains
+    /// a backlog at 20 ms cadence.
+    next_send: tokio::time::Instant,
 }
 
 /// Lazily-claimed V380 `:8800` talker — same shape as `LazyVigi`:
@@ -1326,10 +1330,26 @@ async fn pacer(client: Option<Arc<RtspClient>>, state: Arc<TalkShared>) {
                 drop(slot);
                 continue;
             }
+            const V380_BLOCK_PERIOD: Duration =
+                Duration::from_nanos(crate::v380::IMA_BLOCK_SAMPLES as u64 * 1_000_000_000 / 8_000);
+            let now = tokio::time::Instant::now();
+            // Round the ideal 63.125 ms deadline to the nearest 20 ms
+            // tick. Sending early by half a tick is acceptable; sending
+            // every tick under backlog is not.
+            if now + Duration::from_millis(10) < t.next_send {
+                drop(slot);
+                continue;
+            }
             let block: Vec<i16> = t.pending.drain(..crate::v380::IMA_BLOCK_SAMPLES).collect();
             let enc = t.enc.encode_block(&block);
             let seq = t.seq;
             t.seq = t.seq.wrapping_add(1);
+            let ideal_next = t.next_send + V380_BLOCK_PERIOD;
+            t.next_send = if ideal_next < now {
+                now + V380_BLOCK_PERIOD
+            } else {
+                ideal_next
+            };
             let claim_gen = lazy.claim_gen.load(Ordering::Relaxed);
             if t.conn.send_talk_block(&enc, seq).await.is_err() {
                 *slot = None;
@@ -1493,6 +1513,7 @@ impl AudioSession for RtspSession {
                         pending: Vec::with_capacity(crate::v380::IMA_BLOCK_SAMPLES),
                         seq: 0,
                         enc: crate::v380::ImaEncoder::new(),
+                        next_send: tokio::time::Instant::now(),
                     });
                     lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
                     TalkClaim::Ready
@@ -3397,19 +3418,33 @@ mod tests {
         assert!(sess.caps().talk, "{:?}", sess.caps());
         // Unclaimed ⇒ ⊥ sends (V282 lazy posture).
         assert!(sess.talk(&[0_i16; 160]).await.is_err());
+        let pre_claim_conns = v.conns.load(std::sync::atomic::Ordering::Relaxed);
         assert!(matches!(sess.claim_talk().await, TalkClaim::Ready));
-        // Two fresh conns for the claim (login + talk) — the probe
-        // was conn 0.
-        assert_eq!(v.conns.load(std::sync::atomic::Ordering::Relaxed), 3);
+        // Two fresh conns for the claim (login + talk), independent
+        // of whether the gated VIGI fallback probe dialed first.
+        assert_eq!(
+            v.conns.load(std::sync::atomic::Ordering::Relaxed),
+            pre_claim_conns + 2
+        );
         // >505 samples ⇒ one `180` per drain; 3 blocks expected.
         for _ in 0..10 {
             sess.talk(&[1000_i16; 160]).await.unwrap();
         }
+        let mut last_at = None;
         for want_seq in 0..3_u8 {
             let f = tokio::time::timeout(Duration::from_secs(2), v.frames.recv())
                 .await
                 .expect("a 180 block within 2s")
                 .expect("frame channel open");
+            let at = tokio::time::Instant::now();
+            if let Some(prev) = last_at {
+                assert!(
+                    at.duration_since(prev) >= Duration::from_millis(45),
+                    "backlog must not drain blocks faster than realtime: {:?}",
+                    at.duration_since(prev)
+                );
+            }
+            last_at = Some(at);
             assert_eq!(f.len(), 272);
             assert_eq!(u32::from_le_bytes(f[0..4].try_into().unwrap()), 180);
             assert_eq!(f[6], 22, "codecType IMA");
