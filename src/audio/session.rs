@@ -591,8 +591,12 @@ impl Drop for V380Streamer {
 enum ListenSlot {
     /// Never claimed ∨ released.
     Idle,
-    /// In-flight claim — the sender publishes once.
-    Claiming(watch::Sender<Option<Result<(), String>>>),
+    /// In-flight claim — the sender publishes once; the generation
+    /// prevents a superseded completion installing through its replacement.
+    Claiming {
+        id: u64,
+        tx: watch::Sender<Option<Result<(), String>>>,
+    },
     /// Claimed + pumping — the streamer is held for its `Drop`
     /// (pump-task abort + conn close), ⊥ field reads.
     Live(#[allow(dead_code)] V380Streamer),
@@ -604,6 +608,7 @@ enum ListenSlot {
 /// live listen-interest.
 struct LazyV380Stream {
     slot: Mutex<ListenSlot>,
+    next_claim: std::sync::atomic::AtomicU64,
     claim: V380Claim,
     /// Live listen-interest mirrored by the entry — the install
     /// gate + the release-on-zero trigger.
@@ -617,6 +622,7 @@ impl LazyV380Stream {
     fn new(claim: V380Claim) -> Self {
         Self {
             slot: Mutex::new(ListenSlot::Idle),
+            next_claim: std::sync::atomic::AtomicU64::new(0),
             claim,
             interest: std::sync::atomic::AtomicUsize::new(0),
             bad_tx: watch::channel(false).0,
@@ -977,7 +983,7 @@ async fn probe_v380(
         lr::OK if resp.version >= 31 => V380Out::Dialect31,
         lr::OK => {
             // A parsed index ≥ `nChannels` clamps to 0 (V279).
-            let channel = if resp.n_channels > 0 && channel >= u32::from(resp.n_channels) {
+            let channel = if channel >= u32::from(resp.n_channels) {
                 0
             } else {
                 channel
@@ -1579,14 +1585,16 @@ impl AudioSession for RtspSession {
         let Some(lazy) = &l_state.lazy_v380 else {
             return Ok(());
         };
+        let mut claim_id = 0;
         let join = {
             let mut slot = lazy.slot.lock().await;
             match &*slot {
                 ListenSlot::Live(_) => return Ok(()),
-                ListenSlot::Claiming(tx) => Some(tx.subscribe()),
+                ListenSlot::Claiming { tx, .. } => Some(tx.subscribe()),
                 ListenSlot::Idle => {
                     let (tx, _rx) = watch::channel(None);
-                    *slot = ListenSlot::Claiming(tx);
+                    claim_id = lazy.next_claim.fetch_add(1, Ordering::Relaxed) + 1;
+                    *slot = ListenSlot::Claiming { id: claim_id, tx };
                     None
                 }
             }
@@ -1602,10 +1610,15 @@ impl AudioSession for RtspSession {
         // We claim — the handshake runs outside the slot lock.
         let claimed = LazyV380Stream::claim(&lazy.claim).await;
         let mut slot = lazy.slot.lock().await;
-        let ListenSlot::Claiming(publisher) = &*slot else {
+        let ListenSlot::Claiming { id, tx: publisher } = &*slot else {
             // Released mid-claim — drop the conn (⊥ installs).
             return Err(Error::Protocol("listen claim superseded".into()));
         };
+        if *id != claim_id {
+            // A replacement claim owns the slot now — this completion is
+            // stale even though the slot variant still says `Claiming`.
+            return Err(Error::Protocol("listen claim superseded".into()));
+        }
         let publisher = publisher.clone();
         let parked = l_state.tx.lock().await.clone();
         let (outcome, next) = match claimed {
@@ -2746,13 +2759,19 @@ mod tests {
     // ── V380 fallback (V278–V281) ────────────────────────────────
 
     /// `1168` reply bytes — fields per `parse_login_resp`.
-    fn v380_reply(result: i32, version: u8, n_audio_pri: u8, n_speaker: u8) -> Vec<u8> {
+    fn v380_reply(
+        result: i32,
+        version: u8,
+        n_channels: u8,
+        n_audio_pri: u8,
+        n_speaker: u8,
+    ) -> Vec<u8> {
         let mut b = vec![0_u8; 68];
         b[0..4].copy_from_slice(&1168_u32.to_le_bytes());
         b[4..8].copy_from_slice(&result.to_le_bytes());
         b[12] = version;
         b[13..17].copy_from_slice(&0x1234_u32.to_le_bytes()); // ticket
-        b[63] = 1; // nChannels
+        b[63] = n_channels;
         b[64] = n_audio_pri;
         b[66] = n_speaker;
         b
@@ -2802,7 +2821,7 @@ mod tests {
                         return;
                     }
                     let result = results[idx.min(results.len() - 1)];
-                    let resp = v380_reply(result, version, audio_pri, speaker);
+                    let resp = v380_reply(result, version, 1, audio_pri, speaker);
                     if wr.write_all(&resp).await.is_err() {
                         return;
                     }
@@ -2833,7 +2852,14 @@ mod tests {
     }
 
     fn url_creds(port: u16) -> url::Url {
-        url::Url::parse(&format!("rtsp://admin:pass@127.0.0.1:{port}/live/ch00_0")).unwrap()
+        url_creds_ch(port, 0)
+    }
+
+    fn url_creds_ch(port: u16, channel: u32) -> url::Url {
+        url::Url::parse(&format!(
+            "rtsp://admin:pass@127.0.0.1:{port}/live/ch{channel:02}_0"
+        ))
+        .unwrap()
     }
 
     /// Video-only SDP — both audio directions uncovered.
@@ -2907,6 +2933,28 @@ mod tests {
             ]
         );
         let _ = &mut st;
+        sess.close().await;
+    }
+
+    /// `nChannels = 0` still clamps any parsed nonzero index to
+    /// channel 0 — the oracle has no valid nonzero channel.
+    #[tokio::test]
+    async fn v380_zero_channel_oracle_clamps_channel() {
+        let _g = PORT_8800.lock().await;
+        let Some(mut st) = v380_stream_stub_channels(1, 1, 0).await else {
+            return;
+        };
+        let rtsp = stub_scripted(|_| "200 OK", VIDEO_SDP, 60).await;
+        let client = RtspAudioClient::new(url_creds_ch(rtsp.port, 1), None, v380_cfg());
+        let sess = client.open(true).await.unwrap();
+        sess.note_listen(1).await;
+        sess.claim_listen().await.unwrap();
+        let ch = tokio::time::timeout(Duration::from_secs(2), st.open_ch.recv())
+            .await
+            .expect("stream-open channel within 2s")
+            .expect("channel receiver");
+        assert_eq!(ch, 0, "zero-channel oracle clamps parsed ch01");
+        drop(rtsp);
         sess.close().await;
     }
 
@@ -3278,7 +3326,7 @@ mod tests {
                             if rd.read_exact(&mut pkt[4..]).await.is_err() {
                                 return;
                             }
-                            if wr.write_all(&v380_reply(1001, 3, 1, 1)).await.is_err() {
+                            if wr.write_all(&v380_reply(1001, 3, 1, 1, 1)).await.is_err() {
                                 return;
                             }
                             // Any further packet on the login conn ⇒
@@ -3467,6 +3515,8 @@ mod tests {
         started: tmpsc::Receiver<()>,
         /// Conn EOF/kill observed — the conn index.
         closed: tmpsc::Receiver<u32>,
+        /// `301` channel values observed, in conn order.
+        open_ch: tmpsc::Receiver<u32>,
         /// Kill every live conn.
         kill: std::sync::Arc<tokio::sync::Notify>,
         _task: tokio::task::JoinHandle<()>,
@@ -3477,12 +3527,21 @@ mod tests {
     /// EOF/kill reported. Caps ride the `1168` reply.
     #[allow(clippy::too_many_lines)]
     async fn v380_stream_stub(audio_pri: u8, speaker: u8) -> Option<V380StreamStub> {
+        v380_stream_stub_channels(audio_pri, speaker, 1).await
+    }
+
+    async fn v380_stream_stub_channels(
+        audio_pri: u8,
+        speaker: u8,
+        n_channels: u8,
+    ) -> Option<V380StreamStub> {
         let lis = TcpListener::bind("127.0.0.1:8800").await.ok()?;
         let conns = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (feed_tx, _) = broadcast::channel::<Vec<u8>>(16);
         let (ka_tx, ka) = tmpsc::channel::<u32>(64);
         let (started_tx, started) = tmpsc::channel::<()>(16);
         let (closed_tx, closed) = tmpsc::channel::<u32>(64);
+        let (open_ch_tx, open_ch) = tmpsc::channel::<u32>(64);
         let kill = std::sync::Arc::new(tokio::sync::Notify::new());
         let conns2 = conns.clone();
         let kill2 = kill.clone();
@@ -3494,8 +3553,12 @@ mod tests {
                 };
                 let idx = conns2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut feed_rx = feed_tx2.subscribe();
-                let (ka_tx, started_tx, closed_tx) =
-                    (ka_tx.clone(), started_tx.clone(), closed_tx.clone());
+                let (ka_tx, started_tx, closed_tx, open_ch_tx) = (
+                    ka_tx.clone(),
+                    started_tx.clone(),
+                    closed_tx.clone(),
+                    open_ch_tx.clone(),
+                );
                 let kill = kill2.clone();
                 tokio::spawn(async move {
                     let (mut rd, mut wr) = stream.into_split();
@@ -3515,7 +3578,7 @@ mod tests {
                             return;
                         }
                         if wr
-                            .write_all(&v380_reply(1001, 3, audio_pri, speaker))
+                            .write_all(&v380_reply(1001, 3, n_channels, audio_pri, speaker))
                             .await
                             .is_err()
                         {
@@ -3535,6 +3598,9 @@ mod tests {
                         _ = closed_tx.send(idx).await;
                         return;
                     }
+                    _ = open_ch_tx
+                        .send(u32::from_le_bytes(open[8..12].try_into().unwrap()))
+                        .await;
                     let mut resp = [0_u8; 32];
                     resp[0..4].copy_from_slice(&401_u32.to_le_bytes());
                     resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
@@ -3602,6 +3668,7 @@ mod tests {
             ka,
             started,
             closed,
+            open_ch,
             kill,
             _task: task,
         })
@@ -3819,6 +3886,150 @@ mod tests {
         assert_eq!(st.conns.load(std::sync::atomic::Ordering::Relaxed), 5);
         drop(rtsp);
         sess.close().await;
+    }
+
+    /// A claim superseded mid-handshake never installs through a
+    /// replacement claim: the stale completion errors, while the
+    /// replacement generation owns the live install.
+    #[tokio::test]
+    async fn v380_stale_listen_claim_never_installs_through_replacement() {
+        let _g = PORT_8800.lock().await;
+        let lis = TcpListener::bind("127.0.0.1:8800").await;
+        let Ok(lis) = lis else { return };
+        let (open_tx, mut open_rx) = tmpsc::channel::<u32>(16);
+        let (release_tx, _) = broadcast::channel::<u32>(16);
+        let server_release_tx = release_tx.clone();
+        let server = tokio::spawn(async move {
+            let mut idx = 0_u32;
+            loop {
+                let Ok((stream, _)) = lis.accept().await else {
+                    return;
+                };
+                idx += 1;
+                let conn_idx = idx;
+                let open_tx = open_tx.clone();
+                let release_tx = server_release_tx.clone();
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = stream.into_split();
+                    let mut head = [0_u8; 4];
+                    if rd.read_exact(&mut head).await.is_err() {
+                        return;
+                    }
+                    if u32::from_le_bytes(head) == 1167 {
+                        let mut pkt = [0_u8; 256];
+                        pkt[0..4].copy_from_slice(&head);
+                        if rd.read_exact(&mut pkt[4..]).await.is_err() {
+                            return;
+                        }
+                        if wr
+                            .write_all(&v380_reply(1001, 3, 1, 1, 1))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        let mut sink = Vec::new();
+                        _ = rd.read_buf(&mut sink).await;
+                        return;
+                    }
+                    if u32::from_le_bytes(head) != 301 {
+                        return;
+                    }
+                    let mut open = [0_u8; 256];
+                    open[0..4].copy_from_slice(&head);
+                    if rd.read_exact(&mut open[4..]).await.is_err() {
+                        return;
+                    }
+                    _ = open_tx.send(conn_idx).await;
+                    let mut releases = release_tx.subscribe();
+                    loop {
+                        match releases.recv().await {
+                            Ok(want) if want == conn_idx => break,
+                            Ok(_) => continue,
+                            Err(_) => return,
+                        }
+                    }
+                    let mut resp = [0_u8; 32];
+                    resp[0..4].copy_from_slice(&401_u32.to_le_bytes());
+                    resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
+                    resp[8..10].copy_from_slice(&20_u16.to_le_bytes());
+                    if wr.write_all(&resp).await.is_err() {
+                        return;
+                    }
+                    let mut start = [0_u8; 256];
+                    _ = rd.read_exact(&mut start).await;
+                });
+            }
+        });
+        let rtsp = stub_scripted(|_| "200 OK", VIDEO_SDP, 60).await;
+        let client = RtspAudioClient::new(url_creds(rtsp.port), None, v380_cfg());
+        let sess = client.open(true).await.unwrap();
+        sess.note_listen(1).await;
+        let a_sess = sess.clone();
+        let a = tokio::spawn(async move { a_sess.claim_listen().await });
+        let a_conn = tokio::time::timeout(Duration::from_secs(2), open_rx.recv())
+            .await
+            .expect("first stream-open within 2s")
+            .expect("open channel");
+        sess.note_listen(-1).await;
+        sess.note_listen(1).await;
+        let b_sess = sess.clone();
+        let b = tokio::spawn(async move { b_sess.claim_listen().await });
+        let b_conn = tokio::time::timeout(Duration::from_secs(2), open_rx.recv())
+            .await
+            .expect("replacement stream-open within 2s")
+            .expect("open channel");
+        release_tx.send(a_conn).unwrap();
+        let a_outcome = tokio::time::timeout(Duration::from_secs(2), a)
+            .await
+            .expect("stale claim resolves within 2s")
+            .expect("stale task");
+        assert!(
+            a_outcome.is_err(),
+            "stale claim must drop instead of installing through replacement"
+        );
+        release_tx.send(b_conn).unwrap();
+        let b_outcome = tokio::time::timeout(Duration::from_secs(2), b)
+            .await
+            .expect("replacement claim resolves within 2s")
+            .expect("replacement task");
+        assert!(b_outcome.is_ok(), "replacement claim owns the install");
+        drop(rtsp);
+        sess.close().await;
+        server.abort();
+    }
+
+    /// Probe classification preserves reachability: socket/timeout
+    /// failures are unreachable, auth stays auth, protocol stays protocol.
+    #[test]
+    fn v380_probe_error_classification_distinguishes_reachability() {
+        assert_eq!(
+            probe_error_class(&Error::Timeout("v380 read")),
+            "unreachable"
+        );
+        assert_eq!(
+            probe_error_class(&Error::Transport(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "refused"
+            ))),
+            "unreachable"
+        );
+        assert_eq!(probe_error_class(&Error::Auth), "auth");
+        assert_eq!(
+            probe_error_class(&Error::Protocol("bad reply".into())),
+            "protocol"
+        );
+        assert_eq!(probe_error_class(&Error::StreamLimit), "protocol");
+    }
+
+    /// Classify a probe-stage error without collapsing transport
+    /// reachability into protocol failure (V397 evidence semantics).
+    fn probe_error_class(e: &Error) -> &'static str {
+        match e {
+            Error::Timeout(_) | Error::Transport(_) => "unreachable",
+            Error::Auth => "auth",
+            Error::Protocol(_) | Error::StreamLimit | Error::Unsupported(_) => "protocol",
+        }
     }
 
     /// Inputs for the unified live V380 verification probe. Secrets
@@ -4103,7 +4314,7 @@ mod tests {
 
         let (mut rd, mut wr) = match LazyV380Stream::claim(&claim).await {
             Ok(v) => v,
-            Err(e) => fail!("listen-claim", "protocol", e),
+            Err(e) => fail!("listen-claim", probe_error_class(&e), e),
         };
         let mut listen = serde_json::json!({
             "claimed": true,
@@ -4236,7 +4447,7 @@ mod tests {
             Ok(c) => c,
             Err(e) => {
                 ev["stages"]["talk"] = talk;
-                fail!("talk-claim", "protocol", e);
+                fail!("talk-claim", probe_error_class(&e), e);
             }
         };
         talk["claimed"] = serde_json::json!(true);
