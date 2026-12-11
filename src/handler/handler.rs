@@ -1314,9 +1314,15 @@ async fn audio_consumer(
                                     // busy/unsupported leaves the
                                     // directionless clock armed.
                                     has_interest = e.has_interest(consumer).await;
-                                    if has_interest {
-                                        pcm_rx = e.subscribe_pcm().await;
-                                    }
+                                    // Camera PCM is listen-direction
+                                    // media — a talk-only hold never
+                                    // installs forwarding, however the
+                                    // attach outcome settled.
+                                    pcm_rx = if e.owns_listen(consumer).await {
+                                        e.subscribe_pcm().await
+                                    } else {
+                                        None
+                                    };
                                 }
                                 None => break,
                             }
@@ -1549,6 +1555,13 @@ async fn attach_direction(
                     Some(direction),
                 ))
                 .await;
+            Some(e.clone())
+        }
+        audio::Attach::Unserved(msg) => {
+            // Direction-scoped denial on a live session: error only.
+            // Closing here would kill the consumer's valid hold on
+            // the other direction.
+            _ = socket.send(error_ctrl(&msg, Some(direction))).await;
             Some(e.clone())
         }
         audio::Attach::Fault(msg) => {

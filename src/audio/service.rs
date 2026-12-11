@@ -192,7 +192,7 @@ impl AudioEntry {
 
     /// Whether this consumer holds listen interest (V283 —
     /// a re-attach ⊥ double-counts the claim's install gate).
-    async fn owns_listen(&self, consumer: ConsumerId) -> bool {
+    pub async fn owns_listen(&self, consumer: ConsumerId) -> bool {
         self.consumers
             .lock()
             .await
@@ -473,6 +473,10 @@ pub enum Attach {
     Retryable(String),
     /// `error` — direction marked unsupported (persisted ∪ session).
     Unsupported,
+    /// `error` — the live session never negotiated this direction.
+    /// Direction-scoped and non-fatal: a close would kill the
+    /// consumer's valid hold on the other direction.
+    Unserved(String),
     /// `error` — open fault; joiners share the same message.
     Fault(String),
     /// `error` + close — consumer bound exceeded.
@@ -684,7 +688,7 @@ impl AudioService {
                     // Direction faulted during open — prefer the exact
                     // open advisory over the generic unavailable string;
                     // caps ctrl reports the merged set.
-                    return Attach::Fault(
+                    return Attach::Unserved(
                         open.session
                             .open_advisory()
                             .unwrap_or_else(|| format!("{name} unavailable in session")),
@@ -1850,8 +1854,8 @@ mod tests {
             .attach(&e, &mid(), 2, Direction::Listen, &[], &drop_tx())
             .await
         {
-            Attach::Fault(_) => {}
-            _ => panic!("expected fault"),
+            Attach::Unserved(_) => {}
+            _ => panic!("expected unserved"),
         }
     }
 
@@ -2328,11 +2332,11 @@ mod tests {
             .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
             .await
         {
-            Attach::Fault(msg) => assert_eq!(
+            Attach::Unserved(msg) => assert_eq!(
                 msg, "v380 dialect >=31: AES-media unavailable",
-                "fault must preserve the operator advisory"
+                "unserved must preserve the operator advisory"
             ),
-            other => panic!("expected fault, got {other:?}"),
+            other => panic!("expected unserved, got {other:?}"),
         }
     }
 
