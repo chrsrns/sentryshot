@@ -206,13 +206,20 @@ impl AudioEntry {
         if !consumers.contains_key(&id) && consumers.len() >= MAX_CONSUMERS {
             return false;
         }
-        consumers.insert(
-            id,
-            Consumer {
-                interest,
-                drop_tx: drop_tx.clone(),
-            },
-        );
+        match consumers.entry(id) {
+            std::collections::hash_map::Entry::Occupied(mut existing) => {
+                let c = existing.get_mut();
+                c.interest.listen |= interest.listen;
+                c.interest.talk |= interest.talk;
+                c.drop_tx = drop_tx.clone();
+            }
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                vacant.insert(Consumer {
+                    interest,
+                    drop_tx: drop_tx.clone(),
+                });
+            }
+        }
         true
     }
 
@@ -2080,6 +2087,42 @@ mod tests {
         assert!(e.session_marks.lock().await.is_empty(), "⊥ mark");
     }
 
+
+
+    /// One websocket consumer can hold both directions. Attaching
+    /// the second direction preserves the first; stopping the second
+    /// leaves the original talk hold intact.
+    #[tokio::test]
+    async fn second_direction_attach_preserves_first_interest() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected talk open, got {other:?}"),
+        }
+        match svc
+            .attach(&e, &mid(), 1, Direction::Listen, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected listen open, got {other:?}"),
+        }
+        {
+            let consumers = e.consumers.lock().await;
+            let c = consumers.get(&1).expect("consumer registered");
+            assert!(c.interest.talk, "listen attach must preserve talk interest");
+            assert!(c.interest.listen, "listen interest installed");
+        }
+        svc.remove_direction(&e, 1, Direction::Listen).await;
+        assert!(e.has_interest(1).await, "talk interest keeps consumer attached");
+        assert!(e.owns_talk(1).await, "talk lock survives listen-stop");
+    }
 
     /// A dead/replaced open never grants talk: the tentative lock
     /// unwinds and the attach surfaces a retryable session error.
