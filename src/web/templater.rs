@@ -57,7 +57,7 @@ impl<'a> Templater<'a> {
     }
 
     #[must_use]
-    pub fn get_template(&self, name: &str) -> Option<upon::TemplateRef> {
+    pub fn get_template(&self, name: &str) -> Option<upon::TemplateRef<'_>> {
         self.engine.get_template(name)
     }
 
