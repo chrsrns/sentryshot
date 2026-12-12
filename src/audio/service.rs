@@ -650,8 +650,12 @@ impl AudioService {
         }
         *entry.persisted.lock().await = persisted_marks.iter().cloned().collect();
 
+        // Subscribe BEFORE the lock attempt — a release broadcast
+        // landing between a failed take and a later subscribe would
+        // be missed, leaving the denied control busy-marked forever.
+        let busy_rx = (direction == Direction::Talk).then(|| entry.ctrl_tx.subscribe());
         if direction == Direction::Talk && !entry.try_take_talk(consumer).await {
-            return Attach::Busy(entry.ctrl_tx.subscribe());
+            return Attach::Busy(busy_rx.expect("subscribed above"));
         }
 
         // Ensure a session exists. `want_talk` = talk unmarked —
