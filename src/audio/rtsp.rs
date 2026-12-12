@@ -130,8 +130,10 @@ impl RtspClient {
         let shared = Arc::new(Shared {
             pending: Mutex::new(HashMap::new()),
             auth: Mutex::new(Auth::None),
-            user: url.username().to_owned(),
-            pass: url.password().unwrap_or("").to_owned(),
+            user: crate::decode_userinfo(url.username()),
+            pass: url
+                .password()
+                .map_or_else(String::new, crate::decode_userinfo),
             dead: dead_tx,
         });
         let reader = tokio::spawn(read_loop(rd, shared.clone(), media_tx));
@@ -550,6 +552,68 @@ mod tests {
             u.set_password(Some("pw")).unwrap();
             u
         };
+        let c = RtspClient::connect(&url).await.unwrap();
+        let r = c.request("OPTIONS", c.base(), &[]).await.unwrap();
+        assert_eq!(r.status, 200);
+        srv.await.unwrap();
+    }
+
+    /// Percent-encoded userinfo in the configured URL must reach
+    /// the digest as decoded bytes — a camera expecting `p@ss`
+    /// rejects the wire-encoded `p%40ss`.
+    #[tokio::test]
+    async fn digest_uses_percent_decoded_url_password() {
+        let (url, srv) = stub(|s| async move {
+            let (rd, mut wr) = s.into_split();
+            let mut rd = tokio::io::BufReader::new(rd);
+            let r1 = read_req(&mut rd).await;
+            wr.write_all(
+                reply(
+                    &r1,
+                    "401 Unauthorized",
+                    "WWW-Authenticate: Digest realm=\"cam\", nonce=\"n1\", qop=\"auth\"\r\n",
+                    "",
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            let r2 = read_req(&mut rd).await;
+            let auth = r2
+                .lines()
+                .find_map(|l| l.strip_prefix("Authorization: "))
+                .expect("digest authorization header");
+            let param = |name: &str| -> String {
+                let key = format!("{name}=\"");
+                let at = auth.find(&key).unwrap_or_else(|| panic!("{name} param")) + key.len();
+                auth[at..auth[at..].find('"').unwrap() + at].to_owned()
+            };
+            let (user, realm, nonce, uri, response) = (
+                param("username"),
+                param("realm"),
+                param("nonce"),
+                param("uri"),
+                param("response"),
+            );
+            let nc = {
+                let at = auth.find("nc=").expect("nc param") + 3;
+                let rest = &auth[at..];
+                &rest[..rest.find(',').map_or(rest.len(), |i| i)]
+            };
+            let cnonce = param("cnonce");
+            let h = |v: &str| format!("{:x}", md5::compute(v));
+            let ha1 = h(&format!("{user}:{realm}:p@ss"));
+            let ha2 = h(&format!("OPTIONS:{uri}"));
+            let expect = h(&format!("{ha1}:{nonce}:{nc}:{cnonce}:auth:{ha2}"));
+            assert_eq!(response, expect, "digest must use the decoded password");
+            wr.write_all(reply(&r2, "200 OK", "", "").as_bytes())
+                .await
+                .unwrap();
+        })
+        .await;
+        let mut url = url;
+        url.set_username("admin").unwrap();
+        url.set_password(Some("p%40ss")).unwrap();
         let c = RtspClient::connect(&url).await.unwrap();
         let r = c.request("OPTIONS", c.base(), &[]).await.unwrap();
         assert_eq!(r.status, 200);

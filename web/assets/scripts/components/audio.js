@@ -42,6 +42,12 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	let ws;
 	let listening = false;
 	let talking = false;
+	/** Capture permission/setup is in flight — repeats stay suppressed
+	 * until the promise settles, even after invalidation. */
+	let capturePending = false;
+	/** Invalidation epoch — a stale late getUserMedia result stops its
+	 * tracks instead of installing a ghost capture. */
+	let captureEpoch = 0;
 	/** Directions the camera disproved — FE-known marks. */
 	let marks = new Set();
 	/** Another consumer holds the talk lock — cleared only by a
@@ -50,6 +56,14 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	let attached = false;
 	/** The pointer that initiated the active talk hold. */
 	let talkPointerId;
+	/** Token POST/WS handshake is in flight — repeats stay suppressed
+	 * and release invalidates the late grant before `talk-start`. */
+	let talkStarting = false;
+	/** Attempt generation — a stale handshake cannot mint talk after
+	 * release, busy, error, or a fresh press. */
+	let talkEpoch = 0;
+	/** @type {Promise<WebSocket|undefined>|undefined} */
+	let wsPromise;
 
 	/** Mic gain ∈ [0.25, 4] — loaded from localStorage at use time
 	 * (the monitor id resolves lazily — ⊥ cache the key). */
@@ -110,55 +124,78 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	/** Mic capture → 8 kHz Int16 → binary frames. */
 	const startCapture = async () => {
 		refreshGain();
-		micStream = await navigator.mediaDevices.getUserMedia({
-			audio: {
-				channelCount: 1,
-				sampleRate: 8000,
-				echoCancellation: true,
-				noiseSuppression: true,
-				autoGainControl: true,
-			},
-		});
-		captureCtx = new AudioContext({ sampleRate: 8000 });
-		const source = captureCtx.createMediaStreamSource(micStream);
-		const rate = captureCtx.sampleRate;
-		const decimation = Math.round(rate / 8000);
-		// ScriptProcessor is deprecated but universally available —
-		// AudioWorklet needs a separate asset the daemon would have to
-		// serve; the 8 kHz decimation is cheap either way. The small
-		// buffer keeps bursts short (~64 ms @ 8 kHz).
-		const node = captureCtx.createScriptProcessor(512, 1, 1);
-		// Wire frames are always a full 20 ms (160 samples @ 8 kHz) —
-		// the decimated remainder carries between callbacks so a
-		// foreign-rate context can't emit sub-frame parts.
-		let pending = new Int16Array(0);
-		node.onaudioprocess = (ev) => {
-			if (ws === undefined || ws.readyState !== WebSocket.OPEN) {
-				return;
+		const epoch = captureEpoch;
+		capturePending = true;
+		try {
+			let stream;
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: {
+						channelCount: 1,
+						sampleRate: 8000,
+						echoCancellation: true,
+						noiseSuppression: true,
+						autoGainControl: true,
+					},
+				});
+			} catch (error) {
+				if (epoch !== captureEpoch) {
+					return false;
+				}
+				throw error;
 			}
-			const input = ev.inputBuffer.getChannelData(0);
-			const merged = new Int16Array(
-				pending.length + Math.floor(input.length / decimation),
-			);
-			merged.set(pending);
-			for (let i = pending.length; i < merged.length; i++) {
-				const s = Math.max(
-					-1,
-					Math.min(1, input[(i - pending.length) * decimation] * gainValue),
+			if (epoch !== captureEpoch) {
+				for (const track of stream.getTracks()) {
+					track.stop();
+				}
+				return false;
+			}
+			micStream = stream;
+			captureCtx = new AudioContext({ sampleRate: 8000 });
+			const source = captureCtx.createMediaStreamSource(micStream);
+			const rate = captureCtx.sampleRate;
+			const decimation = Math.round(rate / 8000);
+			// ScriptProcessor is deprecated but universally available —
+			// AudioWorklet needs a separate asset the daemon would have to
+			// serve; the 8 kHz decimation is cheap either way. The small
+			// buffer keeps bursts short (~64 ms @ 8 kHz).
+			const node = captureCtx.createScriptProcessor(512, 1, 1);
+			// Wire frames are always a full 20 ms (160 samples @ 8 kHz) —
+			// the decimated remainder carries between callbacks so a
+			// foreign-rate context can't emit sub-frame parts.
+			let pending = new Int16Array(0);
+			node.onaudioprocess = (ev) => {
+				if (ws === undefined || ws.readyState !== WebSocket.OPEN) {
+					return;
+				}
+				const input = ev.inputBuffer.getChannelData(0);
+				const merged = new Int16Array(
+					pending.length + Math.floor(input.length / decimation),
 				);
-				merged[i] = s < 0 ? s * 32768 : s * 32767;
-			}
-			let off = 0;
-			for (; off + 160 <= merged.length; off += 160) {
-				ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
-			}
-			pending = merged.slice(off);
-		};
-		source.connect(node);
-		node.connect(captureCtx.destination);
+				merged.set(pending);
+				for (let i = pending.length; i < merged.length; i++) {
+					const s = Math.max(
+						-1,
+						Math.min(1, input[(i - pending.length) * decimation] * gainValue),
+					);
+					merged[i] = s < 0 ? s * 32768 : s * 32767;
+				}
+				let off = 0;
+				for (; off + 160 <= merged.length; off += 160) {
+					ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+				}
+				pending = merged.slice(off);
+			};
+			source.connect(node);
+			node.connect(captureCtx.destination);
+			return true;
+		} finally {
+			capturePending = false;
+		}
 	};
 
 	const stopCapture = () => {
+		captureEpoch += 1;
 		if (micStream !== undefined) {
 			for (const track of micStream.getTracks()) {
 				track.stop();
@@ -189,7 +226,7 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			}
 			return;
 		}
-		/** @type {{type?: string, listen?: boolean, talk?: boolean, talkFree?: boolean, unsupported?: string[], command?: string, message?: string}} */
+		/** @type {{type?: string, listen?: boolean, talk?: boolean, talkFree?: boolean, unsupported?: string[], command?: string, message?: string, direction?: string}} */
 		const ctrl = JSON.parse(ev.data);
 		switch (ctrl.type) {
 			case "caps": {
@@ -206,6 +243,9 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			}
 			case "error": {
 				errorElem.textContent = ctrl.message || "audio error";
+				if (ctrl.direction === "talk") {
+					unwindTalk(true);
+				}
 				break;
 			}
 			default: {
@@ -242,30 +282,45 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		}
 		if (talkBtn !== undefined && talkWrap !== undefined) {
 			const marked = marks.has("talk");
-			const held = marked || talkBusy;
-			talkBtn.disabled = held;
-			talkBtn.classList.toggle("ptz-unsupported", held);
+			const insecure = !window.isSecureContext;
+			talkBtn.disabled = marked || talkBusy || insecure;
+			talkBtn.classList.toggle("ptz-unsupported", marked || talkBusy);
 			if (marked) {
 				talkWrap.setAttribute("title", UNSUPPORTED_TITLE);
 			} else if (talkBusy) {
 				talkWrap.setAttribute("title", "another session is talking");
+			} else if (insecure) {
+				talkWrap.setAttribute("title", "requires a secure context");
 			} else {
 				clearWrapTitle(talkWrap);
 			}
 		}
 	};
 
+	/** End local talk state. `emitEnd` is explicit because normal release
+	 * guards on interest, while busy/error unwind is intentionally
+	 * idempotent even when the denial granted no interest. */
+	const unwindTalk = (emitEnd) => {
+		if (emitEnd) {
+			sendCtrl("talk-end");
+		}
+		talkEpoch += 1;
+		stopCapture();
+		talking = false;
+		talkStarting = false;
+		talkPointerId = undefined;
+		updateButtons();
+	};
+
 	/** Another consumer holds the talk lock — marked until a `caps`
-	 * ctrl carrying `talkFree:true` clears it. */
+	 * ctrl carrying `talkFree:true` or terminal socket event clears it. */
 	const busyTalk = () => {
 		talkBusy = true;
+		unwindTalk(true);
 		applyAudioCaps();
 	};
 
-	const ensureWs = async () => {
-		if (ws !== undefined && ws.readyState === WebSocket.OPEN) {
-			return ws;
-		}
+	const openWs = async () => {
 		const { status, body } = await fetchPostJson(
 			`api/monitor/audio-session?id=${getMonitorId()}`,
 			{},
@@ -275,27 +330,44 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 			errorElem.textContent = status === 0 ? "network error" : `${status}`;
 			return;
 		}
-		ws = new WebSocket(audioWsUrl(body.token));
-		ws.binaryType = "arraybuffer";
-		ws.onmessage = onMessage;
-		ws.onerror = () => {
+		const sock = new WebSocket(audioWsUrl(body.token));
+		ws = sock;
+		sock.binaryType = "arraybuffer";
+		sock.onmessage = onMessage;
+		sock.onerror = () => {
 			errorElem.textContent = "audio socket error";
+			talkBusy = false;
+			applyAudioCaps();
 		};
-		ws.onclose = () => {
+		sock.onclose = () => {
+			if (ws !== sock) {
+				return;
+			}
 			listening = false;
 			talking = false;
+			talkBusy = false;
 			stopCapture();
+			ws = undefined;
+			applyAudioCaps();
 			updateButtons();
 		};
 		await new Promise((resolve) => {
-			if (ws === undefined) {
-				resolve();
-				return;
-			}
-			ws.onopen = resolve;
-			ws.addEventListener("error", resolve, { once: true });
+			sock.onopen = resolve;
+			sock.addEventListener("error", resolve, { once: true });
 		});
-		return ws;
+		return sock;
+	};
+
+	const ensureWs = () => {
+		if (ws !== undefined && ws.readyState === WebSocket.OPEN) {
+			return Promise.resolve(ws);
+		}
+		if (wsPromise === undefined) {
+			wsPromise = openWs().finally(() => {
+				wsPromise = undefined;
+			});
+		}
+		return wsPromise;
 	};
 
 	const updateButtons = () => {
@@ -323,30 +395,39 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 	};
 
 	const talkStart = async (pointerId) => {
-		if (talking) {
+		if (!window.isSecureContext || talking || capturePending || talkStarting) {
 			return;
 		}
-		if ((await ensureWs()) === undefined) {
+		const attempt = ++talkEpoch;
+		talkStarting = true;
+		talkPointerId = pointerId;
+		const sock = await ensureWs();
+		if (attempt !== talkEpoch) {
+			return;
+		}
+		talkStarting = false;
+		if (sock === undefined || sock.readyState !== WebSocket.OPEN) {
+			talkPointerId = undefined;
 			return;
 		}
 		sendCtrl("talk-start");
 		talking = true;
-		talkPointerId = pointerId;
 		try {
-			await startCapture();
+			if (!(await startCapture())) {
+				return;
+			}
 		} catch (error) {
 			void error;
 			errorElem.textContent = "microphone unavailable";
-			sendCtrl("talk-end");
-			talking = false;
-			talkPointerId = undefined;
+			unwindTalk(true);
+			return;
 		}
 		updateButtons();
 	};
 
 	/** @param {number} [pointerId] */
 	const talkEnd = (pointerId) => {
-		if (!talking) {
+		if (!talking && !capturePending && !talkStarting) {
 			return;
 		}
 		if (
@@ -356,9 +437,13 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
 		) {
 			return; // A different press's release can't end this hold.
 		}
-		sendCtrl("talk-end");
+		if (talking) {
+			sendCtrl("talk-end");
+		}
+		talkEpoch += 1;
 		stopCapture();
 		talking = false;
+		talkStarting = false;
 		talkPointerId = undefined;
 		updateButtons();
 	};
@@ -457,8 +542,8 @@ export function newAudioController(csrfToken, getMonitorId, errorElem) {
  */
 export function applyAudioMarks(root, unsupported) {
 	const marks = new Set(unsupported);
-	/** @param {Element|null} el @param {boolean} marked */
-	const set = (el, marked) => {
+	/** @param {Element|null} el @param {boolean} marked @param {boolean} insecure */
+	const set = (el, marked, insecure) => {
 		if (el === null) {
 			return;
 		}
@@ -470,6 +555,13 @@ export function applyAudioMarks(root, unsupported) {
 			// @ts-ignore
 			el.disabled = true;
 			el.classList.add("ptz-unsupported");
+		} else if (insecure) {
+			if (wrap !== null) {
+				wrap.setAttribute("title", "requires a secure context");
+			}
+			// @ts-ignore
+			el.disabled = true;
+			el.classList.remove("ptz-unsupported");
 		} else {
 			if (wrap !== null) {
 				clearWrapTitle(wrap);
@@ -479,8 +571,8 @@ export function applyAudioMarks(root, unsupported) {
 			el.classList.remove("ptz-unsupported");
 		}
 	};
-	set(root.querySelector(".js-audio-listen"), marks.has("listen"));
-	set(root.querySelector(".js-audio-talk"), marks.has("talk"));
+	set(root.querySelector(".js-audio-listen"), marks.has("listen"), false);
+	set(root.querySelector(".js-audio-talk"), marks.has("talk"), !window.isSecureContext);
 }
 
 const iconSpeakerPath = "assets/icons/feather/volume-2.svg";

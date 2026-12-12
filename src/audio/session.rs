@@ -41,10 +41,58 @@ const REQUIRE: &str = "www.onvif.org/ver20/backchannel";
 const DEFAULT_SESSION_TIMEOUT: Duration = Duration::from_secs(30);
 /// 20 ms of 8 kHz mono PCM.
 const FRAME_SAMPLES: usize = 160;
-/// Talk queue bound — ~400 ms of audio (V258 drop-oldest); sized
+/// Talk queue bound — 400 ms of 8 kHz audio (V258 drop-oldest); sized
 /// over the worst-case client capture burst (a 256 ms callback
 /// lands ~13×20 ms frames at once).
-const TALK_QUEUE: usize = 20;
+const TALK_QUEUE_SAMPLES: usize = 3200;
+
+/// Push talk PCM under a duration bound. Chunk count alone is ⊥ a
+/// latency bound because WS clients control chunk size; excess age
+/// drops oldest-first, including the oldest tail of an oversized
+/// incoming chunk.
+fn push_talk_chunk(q: &mut VecDeque<PcmChunk>, pcm: &[i16]) {
+    if pcm.is_empty() {
+        return;
+    }
+    let newest_start = pcm.len().saturating_sub(TALK_QUEUE_SAMPLES);
+    let incoming = &pcm[newest_start..];
+    let mut excess = (q.iter().map(Vec::len).sum::<usize>() + incoming.len())
+        .saturating_sub(TALK_QUEUE_SAMPLES);
+    while excess > 0 {
+        let Some(oldest) = q.front_mut() else {
+            break;
+        };
+        if oldest.len() <= excess {
+            excess -= oldest.len();
+            q.pop_front();
+        } else {
+            oldest.drain(..excess);
+            excess = 0;
+        }
+    }
+    q.push_back(incoming.to_vec());
+}
+
+/// Take exactly up to `n` samples in queue order, splitting the front
+/// chunk when needed. V380 assembles blocks directly from the bounded
+/// queue so no hidden staging buffer can exceed the 400 ms posture.
+fn take_talk_samples(q: &mut VecDeque<PcmChunk>, n: usize) -> PcmChunk {
+    let mut out = Vec::with_capacity(n);
+    while out.len() < n {
+        let need = n - out.len();
+        let Some(front) = q.front_mut() else {
+            break;
+        };
+        if front.len() <= need {
+            out.append(front);
+            q.pop_front();
+        } else {
+            out.extend(front.drain(..need));
+        }
+    }
+    out
+}
+
 /// Listen broadcast depth.
 const PCM_BROADCAST: usize = 16;
 
@@ -286,6 +334,7 @@ impl RtspAudioClient {
         // it as a one-shot advisory (`error` ctrl on open).
         let advisory = match &v380 {
             V380Out::Creds(m) => Some(m.clone()),
+            V380Out::Dialect31 => Some("v380 dialect >=31: AES-media unavailable".to_owned()),
             _ => None,
         };
         Ok(RtspSession::start(
@@ -563,8 +612,12 @@ impl Drop for V380Streamer {
 enum ListenSlot {
     /// Never claimed ∨ released.
     Idle,
-    /// In-flight claim — the sender publishes once.
-    Claiming(watch::Sender<Option<Result<(), String>>>),
+    /// In-flight claim — the sender publishes once; the generation
+    /// prevents a superseded completion installing through its replacement.
+    Claiming {
+        id: u64,
+        tx: watch::Sender<Option<Result<(), String>>>,
+    },
     /// Claimed + pumping — the streamer is held for its `Drop`
     /// (pump-task abort + conn close), ⊥ field reads.
     Live(#[allow(dead_code)] V380Streamer),
@@ -576,6 +629,7 @@ enum ListenSlot {
 /// live listen-interest.
 struct LazyV380Stream {
     slot: Mutex<ListenSlot>,
+    next_claim: std::sync::atomic::AtomicU64,
     claim: V380Claim,
     /// Live listen-interest mirrored by the entry — the install
     /// gate + the release-on-zero trigger.
@@ -589,6 +643,7 @@ impl LazyV380Stream {
     fn new(claim: V380Claim) -> Self {
         Self {
             slot: Mutex::new(ListenSlot::Idle),
+            next_claim: std::sync::atomic::AtomicU64::new(0),
             claim,
             interest: std::sync::atomic::AtomicUsize::new(0),
             bad_tx: watch::channel(false).0,
@@ -741,11 +796,13 @@ impl LazyVigi {
 /// fresh claim starts a clean predictor (V282).
 struct V380Talker {
     conn: crate::v380::V380Conn,
-    /// PCM waiting for a full 505-sample block.
-    pending: Vec<i16>,
     /// `180` seq byte — wraps.
     seq: u8,
     enc: crate::v380::ImaEncoder,
+    /// Ideal next-send deadline. 505 samples at 8 kHz = 63.125 ms;
+    /// the 20 ms pacer may round to the nearest tick but never drains
+    /// a backlog at 20 ms cadence.
+    next_send: tokio::time::Instant,
 }
 
 /// Lazily-claimed V380 `:8800` talker — same shape as `LazyVigi`:
@@ -821,8 +878,10 @@ async fn probe_vigi(url: &url::Url, marks: &mut Vec<(Direction, FaultClass)>) ->
     let Some(host) = url.host_str().map(str::to_owned) else {
         return VigiOut::Unreachable;
     };
-    let user = url.username().to_owned();
-    let pass = url.password().unwrap_or("").to_owned();
+    let user = crate::decode_userinfo(url.username());
+    let pass = url
+        .password()
+        .map_or_else(String::new, crate::decode_userinfo);
     match crate::vigi::VigiTalk::connect(&host, &user, &pass).await {
         crate::vigi::VigiProbe::Ready(_) | crate::vigi::VigiProbe::Busy => {
             marks.retain(|(d, _)| *d != Direction::Talk);
@@ -904,8 +963,10 @@ async fn probe_v380(
     let Some(host) = url.host_str().map(str::to_owned) else {
         return V380Out::Unanswered;
     };
-    let rtsp_user = url.username();
-    let rtsp_pass = url.password().unwrap_or("");
+    let rtsp_user = crate::decode_userinfo(url.username());
+    let rtsp_pass = url
+        .password()
+        .map_or_else(String::new, crate::decode_userinfo);
     // V246 empty-creds posture — nothing to authenticate with.
     if rtsp_user.is_empty() && rtsp_pass.is_empty() && cfg.user.is_none() {
         return V380Out::Skipped;
@@ -926,20 +987,20 @@ async fn probe_v380(
             return V380Out::Unanswered;
         };
         let soap = onvif::SoapClient::new();
-        let creds = (!rtsp_user.is_empty()).then_some((rtsp_user, rtsp_pass));
+        let creds = (!rtsp_user.is_empty()).then_some((rtsp_user.as_str(), rtsp_pass.as_str()));
         let Some(id) = crate::v380::derive_device_id(&soap, &xaddr, creds, bound).await else {
             return V380Out::Unanswered;
         };
         id
     };
     let channel = crate::v380::channel_from_path(url.path());
-    let users = crate::v380::username_candidates(cfg.user.as_deref(), rtsp_user);
+    let users = crate::v380::username_candidates(cfg.user.as_deref(), &rtsp_user);
     let Some(bound) = remaining(Duration::from_millis(500)) else {
         return V380Out::Unanswered; // mid-arm budget exhaustion
     };
     let Ok(Ok((_conn, user, resp))) = tokio::time::timeout(
         bound,
-        crate::v380::V380Conn::login_viable(&host, device_id, &users, rtsp_pass),
+        crate::v380::V380Conn::login_viable(&host, device_id, &users, &rtsp_pass),
     )
     .await
     else {
@@ -949,7 +1010,7 @@ async fn probe_v380(
         lr::OK if resp.version >= 31 => V380Out::Dialect31,
         lr::OK => {
             // A parsed index ≥ `nChannels` clamps to 0 (V279).
-            let channel = if resp.n_channels > 0 && channel >= u32::from(resp.n_channels) {
+            let channel = if channel >= u32::from(resp.n_channels) {
                 0
             } else {
                 channel
@@ -959,7 +1020,7 @@ async fn probe_v380(
                     host,
                     device_id,
                     user,
-                    pass: rtsp_pass.to_owned(),
+                    pass: rtsp_pass.clone(),
                     channel,
                     version: resp.version,
                 },
@@ -1129,7 +1190,9 @@ impl RtspSession {
             })
             .map(|(codec, out)| {
                 let t = Arc::new(TalkShared {
-                    queue: Mutex::new(VecDeque::with_capacity(TALK_QUEUE)),
+                    queue: Mutex::new(VecDeque::with_capacity(
+                        TALK_QUEUE_SAMPLES / FRAME_SAMPLES,
+                    )),
                     notify: Notify::new(),
                     codec,
                     out,
@@ -1279,21 +1342,41 @@ async fn pacer(client: Option<Arc<RtspClient>>, state: Arc<TalkShared>) {
                 drop(slot);
                 continue;
             };
-            {
-                let mut q = state.queue.lock().await;
-                while t.pending.len() < crate::v380::IMA_BLOCK_SAMPLES {
-                    let Some(mut c) = q.pop_front() else { break };
-                    t.pending.append(&mut c);
-                }
-            }
-            if t.pending.len() < crate::v380::IMA_BLOCK_SAMPLES {
+            const V380_BLOCK_PERIOD: Duration =
+                Duration::from_nanos(crate::v380::IMA_BLOCK_SAMPLES as u64 * 1_000_000_000 / 8_000);
+            let now = tokio::time::Instant::now();
+            // Round the ideal 63.125 ms deadline to the nearest 20 ms
+            // tick. Sending early by half a tick is acceptable; sending
+            // every tick under backlog is not.
+            if now + Duration::from_millis(10) < t.next_send {
                 drop(slot);
                 continue;
             }
-            let block: Vec<i16> = t.pending.drain(..crate::v380::IMA_BLOCK_SAMPLES).collect();
+            let block = {
+                let mut q = state.queue.lock().await;
+                if q.iter().map(Vec::len).sum::<usize>() < crate::v380::IMA_BLOCK_SAMPLES {
+                    drop(q);
+                    drop(slot);
+                    continue;
+                }
+                take_talk_samples(&mut q, crate::v380::IMA_BLOCK_SAMPLES)
+            };
             let enc = t.enc.encode_block(&block);
             let seq = t.seq;
             t.seq = t.seq.wrapping_add(1);
+            // The cadence chain anchors at the first send, ⊥ the
+            // claim-install instant — otherwise a backlog burst right
+            // after install collapses the first inter-block gap.
+            t.next_send = if seq == 0 {
+                now + V380_BLOCK_PERIOD
+            } else {
+                let ideal_next = t.next_send + V380_BLOCK_PERIOD;
+                if ideal_next < now {
+                    now + V380_BLOCK_PERIOD
+                } else {
+                    ideal_next
+                }
+            };
             let claim_gen = lazy.claim_gen.load(Ordering::Relaxed);
             if t.conn.send_talk_block(&enc, seq).await.is_err() {
                 *slot = None;
@@ -1373,10 +1456,7 @@ impl AudioSession for RtspSession {
             return Err(Error::Protocol("talker unclaimed".into()));
         }
         let mut q = t.queue.lock().await;
-        while q.len() >= TALK_QUEUE {
-            q.pop_front(); // drop-oldest
-        }
-        q.push_back(pcm.to_vec());
+        push_talk_chunk(&mut q, pcm);
         t.notify.notify_one();
         Ok(())
     }
@@ -1398,7 +1478,9 @@ impl AudioSession for RtspSession {
                 vec![("Session", &self.session_id)]
             };
             if let Some(c) = &self.client {
-                let _ = c.request("TEARDOWN", &self.control, &extra).await;
+                // Bounded wait — a silent-but-open peer must not stall
+                // the active `:8800` release behind it (B122 posture).
+                let _ = timed(c.request("TEARDOWN", &self.control, &extra)).await;
             }
         }
         for task in self.tasks.lock().await.drain(..) {
@@ -1448,6 +1530,7 @@ impl AudioSession for RtspSession {
                 return TalkClaim::Ready;
             }
             lazy.claiming.store(true, Ordering::Relaxed);
+            lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
             let claim = LazyV380::claim(&lazy.claim).await;
             lazy.claiming.store(false, Ordering::Relaxed);
             return match claim {
@@ -1457,11 +1540,10 @@ impl AudioSession for RtspSession {
                     }
                     *lazy.slot.lock().await = Some(V380Talker {
                         conn,
-                        pending: Vec::with_capacity(crate::v380::IMA_BLOCK_SAMPLES),
                         seq: 0,
                         enc: crate::v380::ImaEncoder::new(),
+                        next_send: tokio::time::Instant::now(),
                     });
-                    lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
                     TalkClaim::Ready
                 }
                 // ∀ non-`1001` `477`/login result = availability, ⊥
@@ -1479,6 +1561,7 @@ impl AudioSession for RtspSession {
             return TalkClaim::Ready;
         }
         lazy.claiming.store(true, Ordering::Relaxed);
+        lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
         let probe =
             crate::vigi::VigiTalk::connect(&lazy.claim.host, &lazy.claim.user, &lazy.claim.pass)
                 .await;
@@ -1489,7 +1572,6 @@ impl AudioSession for RtspSession {
                     return TalkClaim::Unreachable;
                 }
                 *lazy.slot.lock().await = Some(t);
-                lazy.claim_gen.fetch_add(1, Ordering::Relaxed);
                 TalkClaim::Ready
             }
             crate::vigi::VigiProbe::Busy => TalkClaim::Busy,
@@ -1552,14 +1634,16 @@ impl AudioSession for RtspSession {
         let Some(lazy) = &l_state.lazy_v380 else {
             return Ok(());
         };
+        let mut claim_id = 0;
         let join = {
             let mut slot = lazy.slot.lock().await;
             match &*slot {
                 ListenSlot::Live(_) => return Ok(()),
-                ListenSlot::Claiming(tx) => Some(tx.subscribe()),
+                ListenSlot::Claiming { tx, .. } => Some(tx.subscribe()),
                 ListenSlot::Idle => {
                     let (tx, _rx) = watch::channel(None);
-                    *slot = ListenSlot::Claiming(tx);
+                    claim_id = lazy.next_claim.fetch_add(1, Ordering::Relaxed) + 1;
+                    *slot = ListenSlot::Claiming { id: claim_id, tx };
                     None
                 }
             }
@@ -1575,10 +1659,15 @@ impl AudioSession for RtspSession {
         // We claim — the handshake runs outside the slot lock.
         let claimed = LazyV380Stream::claim(&lazy.claim).await;
         let mut slot = lazy.slot.lock().await;
-        let ListenSlot::Claiming(publisher) = &*slot else {
+        let ListenSlot::Claiming { id, tx: publisher } = &*slot else {
             // Released mid-claim — drop the conn (⊥ installs).
             return Err(Error::Protocol("listen claim superseded".into()));
         };
+        if *id != claim_id {
+            // A replacement claim owns the slot now — this completion is
+            // stale even though the slot variant still says `Claiming`.
+            return Err(Error::Protocol("listen claim superseded".into()));
+        }
         let publisher = publisher.clone();
         let parked = l_state.tx.lock().await.clone();
         let (outcome, next) = match claimed {
@@ -1879,6 +1968,12 @@ mod tests {
                 };
                 if tx.send(head.clone()).await.is_err() {
                     break;
+                }
+                // Empty status = the peer stonewalls this method —
+                // socket held open, reply never written.
+                if status.is_empty() {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    continue;
                 }
                 let r = reply(&head, status, &extra, body);
                 if wr.write_all(r.as_bytes()).await.is_err() {
@@ -2246,6 +2341,61 @@ mod tests {
             }
         });
         (port, got, task)
+    }
+
+    #[test]
+    fn talk_queue_bounds_samples_not_chunks() {
+        let mut q = VecDeque::new();
+        for _ in 0..20 {
+            push_talk_chunk(&mut q, &[1_i16; 320]);
+        }
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert!(total <= TALK_QUEUE_SAMPLES);
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+
+        push_talk_chunk(&mut q, &[2_i16; TALK_QUEUE_SAMPLES]);
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+        assert_eq!(q.len(), 1);
+
+        push_talk_chunk(&mut q, &[3_i16; TALK_QUEUE_SAMPLES + 160]);
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+        assert_eq!(q.len(), 1);
+        assert!(q[0].iter().all(|sample| *sample == 3));
+
+        q.clear();
+        push_talk_chunk(&mut q, &[4_i16; TALK_QUEUE_SAMPLES]);
+        push_talk_chunk(&mut q, &[5_i16; 160]);
+        let total = q.iter().map(Vec::len).sum::<usize>();
+        assert_eq!(total, TALK_QUEUE_SAMPLES);
+        assert_eq!(q.len(), 2);
+        assert_eq!(q[0].len(), TALK_QUEUE_SAMPLES - 160);
+        assert!(q[0].iter().all(|sample| *sample == 4));
+        assert!(q[1].iter().all(|sample| *sample == 5));
+
+        q.clear();
+        push_talk_chunk(&mut q, &[]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn v380_blocks_draw_directly_from_duration_bounded_queue() {
+        let mut q = VecDeque::new();
+        push_talk_chunk(&mut q, &[1_i16; TALK_QUEUE_SAMPLES]);
+        let block = take_talk_samples(&mut q, crate::v380::IMA_BLOCK_SAMPLES);
+        assert_eq!(block.len(), crate::v380::IMA_BLOCK_SAMPLES);
+        assert!(block.iter().all(|sample| *sample == 1));
+        assert_eq!(
+            q.iter().map(Vec::len).sum::<usize>(),
+            TALK_QUEUE_SAMPLES - crate::v380::IMA_BLOCK_SAMPLES
+        );
+
+        // Hostile oversized input after partial drain still enters the
+        // one authoritative bounded queue; no hidden staging buffer can
+        // aggregate past 400 ms.
+        push_talk_chunk(&mut q, &[2_i16; TALK_QUEUE_SAMPLES]);
+        assert_eq!(q.iter().map(Vec::len).sum::<usize>(), TALK_QUEUE_SAMPLES);
     }
 
     #[tokio::test]
@@ -2683,13 +2833,19 @@ mod tests {
     // ── V380 fallback (V278–V281) ────────────────────────────────
 
     /// `1168` reply bytes — fields per `parse_login_resp`.
-    fn v380_reply(result: i32, version: u8, n_audio_pri: u8, n_speaker: u8) -> Vec<u8> {
+    fn v380_reply(
+        result: i32,
+        version: u8,
+        n_channels: u8,
+        n_audio_pri: u8,
+        n_speaker: u8,
+    ) -> Vec<u8> {
         let mut b = vec![0_u8; 68];
         b[0..4].copy_from_slice(&1168_u32.to_le_bytes());
         b[4..8].copy_from_slice(&result.to_le_bytes());
         b[12] = version;
         b[13..17].copy_from_slice(&0x1234_u32.to_le_bytes()); // ticket
-        b[63] = 1; // nChannels
+        b[63] = n_channels;
         b[64] = n_audio_pri;
         b[66] = n_speaker;
         b
@@ -2739,7 +2895,7 @@ mod tests {
                         return;
                     }
                     let result = results[idx.min(results.len() - 1)];
-                    let resp = v380_reply(result, version, audio_pri, speaker);
+                    let resp = v380_reply(result, version, 1, audio_pri, speaker);
                     if wr.write_all(&resp).await.is_err() {
                         return;
                     }
@@ -2770,7 +2926,14 @@ mod tests {
     }
 
     fn url_creds(port: u16) -> url::Url {
-        url::Url::parse(&format!("rtsp://admin:pass@127.0.0.1:{port}/live/ch00_0")).unwrap()
+        url_creds_ch(port, 0)
+    }
+
+    fn url_creds_ch(port: u16, channel: u32) -> url::Url {
+        url::Url::parse(&format!(
+            "rtsp://admin:pass@127.0.0.1:{port}/live/ch{channel:02}_0"
+        ))
+        .unwrap()
     }
 
     /// Video-only SDP — both audio directions uncovered.
@@ -2847,6 +3010,28 @@ mod tests {
         sess.close().await;
     }
 
+    /// `nChannels = 0` still clamps any parsed nonzero index to
+    /// channel 0 — the oracle has no valid nonzero channel.
+    #[tokio::test]
+    async fn v380_zero_channel_oracle_clamps_channel() {
+        let _g = PORT_8800.lock().await;
+        let Some(mut st) = v380_stream_stub_channels(1, 1, 0).await else {
+            return;
+        };
+        let rtsp = stub_scripted(|_| "200 OK", VIDEO_SDP, 60).await;
+        let client = RtspAudioClient::new(url_creds_ch(rtsp.port, 1), None, v380_cfg());
+        let sess = client.open(true).await.unwrap();
+        sess.note_listen(1).await;
+        sess.claim_listen().await.unwrap();
+        let ch = tokio::time::timeout(Duration::from_secs(2), st.open_ch.recv())
+            .await
+            .expect("stream-open channel within 2s")
+            .expect("channel receiver");
+        assert_eq!(ch, 0, "zero-channel oracle clamps parsed ch01");
+        drop(rtsp);
+        sess.close().await;
+    }
+
     /// `1001`+`version`≥31 ⇒ session marks both dirs, still `Ok`.
     #[tokio::test]
     async fn v380_version31_composes_session_marks() {
@@ -2868,6 +3053,10 @@ mod tests {
             sess.marks().iter().all(|(_, c)| *c == FaultClass::Session),
             "{:?}",
             sess.marks()
+        );
+        assert_eq!(
+            sess.open_advisory().as_deref(),
+            Some("v380 dialect >=31: AES-media unavailable")
         );
         let _ = &mut st;
         sess.close().await;
@@ -3211,7 +3400,7 @@ mod tests {
                             if rd.read_exact(&mut pkt[4..]).await.is_err() {
                                 return;
                             }
-                            if wr.write_all(&v380_reply(1001, 3, 1, 1)).await.is_err() {
+                            if wr.write_all(&v380_reply(1001, 3, 1, 1, 1)).await.is_err() {
                                 return;
                             }
                             // Any further packet on the login conn ⇒
@@ -3268,6 +3457,68 @@ mod tests {
         })
     }
 
+    /// A silent-but-open peer must not stall session close behind
+    /// an unanswered TEARDOWN — the active-close posture (talker
+    /// release, task aborts) waits on a bounded request only.
+    #[tokio::test]
+    async fn close_completes_when_peer_stonewalls_teardown() {
+        let st = stub_scripted(
+            |head| {
+                if head.starts_with("TEARDOWN") {
+                    ""
+                } else {
+                    "200 OK"
+                }
+            },
+            RECV_SDP_V380,
+            60,
+        )
+        .await;
+        let client = RtspAudioClient::new(url(st.port), None, v380_cfg());
+        let sess = client.open(false).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(REQ_TIMEOUT.as_secs() + 3), sess.close())
+            .await
+            .expect("close must complete despite a stonewalled TEARDOWN");
+    }
+
+    /// Backlog burst right at claim completion must still hold the
+    /// realtime cadence: the pacing chain anchors at the first send,
+    /// ⊥ the claim-install instant — otherwise the first inter-block
+    /// gap can collapse to one or two ticks.
+    #[tokio::test]
+    async fn v380_first_gap_holds_cadence_under_burst() {
+        let _g = PORT_8800.lock().await;
+        let Some(mut v) = v380_talk_stub(1001).await else {
+            return;
+        };
+        let st = stub_scripted(|_| "200 OK", RECV_SDP_V380, 60).await;
+        let client = RtspAudioClient::new(url_creds(st.port), None, v380_cfg());
+        let sess = client.open(true).await.unwrap();
+        assert!(matches!(sess.claim_talk().await, TalkClaim::Ready));
+        // Burst: several blocks worth of PCM lands immediately after
+        // the claim completes — the worst case for anchor drift.
+        for _ in 0..20 {
+            sess.talk(&[1000_i16; 160]).await.unwrap();
+        }
+        let mut last_at = None;
+        for _ in 0..3_u8 {
+            let f = tokio::time::timeout(Duration::from_secs(2), v.frames.recv())
+                .await
+                .expect("a 180 block within 2s")
+                .expect("frame channel open");
+            let at = tokio::time::Instant::now();
+            if let Some(prev) = last_at {
+                let gap = at.duration_since(prev);
+                assert!(
+                    gap >= Duration::from_millis(53),
+                    "inter-block gap must hold >= 53 ms (63.125 - half tick): {gap:?}"
+                );
+            }
+            last_at = Some(at);
+            assert_eq!(u32::from_le_bytes(f[0..4].try_into().unwrap()), 180);
+        }
+    }
+
     /// Claim success ⇒ `180` blocks stream onto the claim conn —
     /// 272 B framed (cmd `180`, codec `22`, 256 B payload, seq++).
     #[tokio::test]
@@ -3282,19 +3533,33 @@ mod tests {
         assert!(sess.caps().talk, "{:?}", sess.caps());
         // Unclaimed ⇒ ⊥ sends (V282 lazy posture).
         assert!(sess.talk(&[0_i16; 160]).await.is_err());
+        let pre_claim_conns = v.conns.load(std::sync::atomic::Ordering::Relaxed);
         assert!(matches!(sess.claim_talk().await, TalkClaim::Ready));
-        // Two fresh conns for the claim (login + talk) — the probe
-        // was conn 0.
-        assert_eq!(v.conns.load(std::sync::atomic::Ordering::Relaxed), 3);
+        // Two fresh conns for the claim (login + talk), independent
+        // of whether the gated VIGI fallback probe dialed first.
+        assert_eq!(
+            v.conns.load(std::sync::atomic::Ordering::Relaxed),
+            pre_claim_conns + 2
+        );
         // >505 samples ⇒ one `180` per drain; 3 blocks expected.
         for _ in 0..10 {
             sess.talk(&[1000_i16; 160]).await.unwrap();
         }
+        let mut last_at = None;
         for want_seq in 0..3_u8 {
             let f = tokio::time::timeout(Duration::from_secs(2), v.frames.recv())
                 .await
                 .expect("a 180 block within 2s")
                 .expect("frame channel open");
+            let at = tokio::time::Instant::now();
+            if let Some(prev) = last_at {
+                assert!(
+                    at.duration_since(prev) >= Duration::from_millis(45),
+                    "backlog must not drain blocks faster than realtime: {:?}",
+                    at.duration_since(prev)
+                );
+            }
+            last_at = Some(at);
             assert_eq!(f.len(), 272);
             assert_eq!(u32::from_le_bytes(f[0..4].try_into().unwrap()), 180);
             assert_eq!(f[6], 22, "codecType IMA");
@@ -3400,6 +3665,8 @@ mod tests {
         started: tmpsc::Receiver<()>,
         /// Conn EOF/kill observed — the conn index.
         closed: tmpsc::Receiver<u32>,
+        /// `301` channel values observed, in conn order.
+        open_ch: tmpsc::Receiver<u32>,
         /// Kill every live conn.
         kill: std::sync::Arc<tokio::sync::Notify>,
         _task: tokio::task::JoinHandle<()>,
@@ -3410,12 +3677,21 @@ mod tests {
     /// EOF/kill reported. Caps ride the `1168` reply.
     #[allow(clippy::too_many_lines)]
     async fn v380_stream_stub(audio_pri: u8, speaker: u8) -> Option<V380StreamStub> {
+        v380_stream_stub_channels(audio_pri, speaker, 1).await
+    }
+
+    async fn v380_stream_stub_channels(
+        audio_pri: u8,
+        speaker: u8,
+        n_channels: u8,
+    ) -> Option<V380StreamStub> {
         let lis = TcpListener::bind("127.0.0.1:8800").await.ok()?;
         let conns = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
         let (feed_tx, _) = broadcast::channel::<Vec<u8>>(16);
         let (ka_tx, ka) = tmpsc::channel::<u32>(64);
         let (started_tx, started) = tmpsc::channel::<()>(16);
         let (closed_tx, closed) = tmpsc::channel::<u32>(64);
+        let (open_ch_tx, open_ch) = tmpsc::channel::<u32>(64);
         let kill = std::sync::Arc::new(tokio::sync::Notify::new());
         let conns2 = conns.clone();
         let kill2 = kill.clone();
@@ -3427,8 +3703,12 @@ mod tests {
                 };
                 let idx = conns2.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let mut feed_rx = feed_tx2.subscribe();
-                let (ka_tx, started_tx, closed_tx) =
-                    (ka_tx.clone(), started_tx.clone(), closed_tx.clone());
+                let (ka_tx, started_tx, closed_tx, open_ch_tx) = (
+                    ka_tx.clone(),
+                    started_tx.clone(),
+                    closed_tx.clone(),
+                    open_ch_tx.clone(),
+                );
                 let kill = kill2.clone();
                 tokio::spawn(async move {
                     let (mut rd, mut wr) = stream.into_split();
@@ -3448,7 +3728,7 @@ mod tests {
                             return;
                         }
                         if wr
-                            .write_all(&v380_reply(1001, 3, audio_pri, speaker))
+                            .write_all(&v380_reply(1001, 3, n_channels, audio_pri, speaker))
                             .await
                             .is_err()
                         {
@@ -3468,6 +3748,9 @@ mod tests {
                         _ = closed_tx.send(idx).await;
                         return;
                     }
+                    _ = open_ch_tx
+                        .send(u32::from_le_bytes(open[8..12].try_into().unwrap()))
+                        .await;
                     let mut resp = [0_u8; 32];
                     resp[0..4].copy_from_slice(&401_u32.to_le_bytes());
                     resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
@@ -3535,6 +3818,7 @@ mod tests {
             ka,
             started,
             closed,
+            open_ch,
             kill,
             _task: task,
         })
@@ -3752,6 +4036,632 @@ mod tests {
         assert_eq!(st.conns.load(std::sync::atomic::Ordering::Relaxed), 5);
         drop(rtsp);
         sess.close().await;
+    }
+
+    /// A claim superseded mid-handshake never installs through a
+    /// replacement claim: the stale completion errors, while the
+    /// replacement generation owns the live install.
+    #[tokio::test]
+    async fn v380_stale_listen_claim_never_installs_through_replacement() {
+        let _g = PORT_8800.lock().await;
+        let lis = TcpListener::bind("127.0.0.1:8800").await;
+        let Ok(lis) = lis else { return };
+        let (open_tx, mut open_rx) = tmpsc::channel::<u32>(16);
+        let (release_tx, _) = broadcast::channel::<u32>(16);
+        let server_release_tx = release_tx.clone();
+        let server = tokio::spawn(async move {
+            let mut idx = 0_u32;
+            loop {
+                let Ok((stream, _)) = lis.accept().await else {
+                    return;
+                };
+                idx += 1;
+                let conn_idx = idx;
+                let open_tx = open_tx.clone();
+                let release_tx = server_release_tx.clone();
+                tokio::spawn(async move {
+                    let (mut rd, mut wr) = stream.into_split();
+                    let mut head = [0_u8; 4];
+                    if rd.read_exact(&mut head).await.is_err() {
+                        return;
+                    }
+                    if u32::from_le_bytes(head) == 1167 {
+                        let mut pkt = [0_u8; 256];
+                        pkt[0..4].copy_from_slice(&head);
+                        if rd.read_exact(&mut pkt[4..]).await.is_err() {
+                            return;
+                        }
+                        if wr
+                            .write_all(&v380_reply(1001, 3, 1, 1, 1))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                        let mut sink = Vec::new();
+                        _ = rd.read_buf(&mut sink).await;
+                        return;
+                    }
+                    if u32::from_le_bytes(head) != 301 {
+                        return;
+                    }
+                    let mut open = [0_u8; 256];
+                    open[0..4].copy_from_slice(&head);
+                    if rd.read_exact(&mut open[4..]).await.is_err() {
+                        return;
+                    }
+                    _ = open_tx.send(conn_idx).await;
+                    let mut releases = release_tx.subscribe();
+                    loop {
+                        match releases.recv().await {
+                            Ok(want) if want == conn_idx => break,
+                            Ok(_) => continue,
+                            Err(_) => return,
+                        }
+                    }
+                    let mut resp = [0_u8; 32];
+                    resp[0..4].copy_from_slice(&401_u32.to_le_bytes());
+                    resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
+                    resp[8..10].copy_from_slice(&20_u16.to_le_bytes());
+                    if wr.write_all(&resp).await.is_err() {
+                        return;
+                    }
+                    let mut start = [0_u8; 256];
+                    _ = rd.read_exact(&mut start).await;
+                });
+            }
+        });
+        let rtsp = stub_scripted(|_| "200 OK", VIDEO_SDP, 60).await;
+        let client = RtspAudioClient::new(url_creds(rtsp.port), None, v380_cfg());
+        let sess = client.open(true).await.unwrap();
+        sess.note_listen(1).await;
+        let a_sess = sess.clone();
+        let a = tokio::spawn(async move { a_sess.claim_listen().await });
+        let a_conn = tokio::time::timeout(Duration::from_secs(2), open_rx.recv())
+            .await
+            .expect("first stream-open within 2s")
+            .expect("open channel");
+        sess.note_listen(-1).await;
+        sess.note_listen(1).await;
+        let b_sess = sess.clone();
+        let b = tokio::spawn(async move { b_sess.claim_listen().await });
+        let b_conn = tokio::time::timeout(Duration::from_secs(2), open_rx.recv())
+            .await
+            .expect("replacement stream-open within 2s")
+            .expect("open channel");
+        release_tx.send(a_conn).unwrap();
+        let a_outcome = tokio::time::timeout(Duration::from_secs(2), a)
+            .await
+            .expect("stale claim resolves within 2s")
+            .expect("stale task");
+        assert!(
+            a_outcome.is_err(),
+            "stale claim must drop instead of installing through replacement"
+        );
+        release_tx.send(b_conn).unwrap();
+        let b_outcome = tokio::time::timeout(Duration::from_secs(2), b)
+            .await
+            .expect("replacement claim resolves within 2s")
+            .expect("replacement task");
+        assert!(b_outcome.is_ok(), "replacement claim owns the install");
+        drop(rtsp);
+        sess.close().await;
+        server.abort();
+    }
+
+    /// Probe classification preserves reachability: socket/timeout
+    /// failures are unreachable, auth stays auth, protocol stays protocol.
+    #[test]
+    fn v380_probe_error_classification_distinguishes_reachability() {
+        assert_eq!(
+            probe_error_class(&Error::Timeout("v380 read")),
+            "unreachable"
+        );
+        assert_eq!(
+            probe_error_class(&Error::Transport(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "refused"
+            ))),
+            "unreachable"
+        );
+        assert_eq!(probe_error_class(&Error::Auth), "auth");
+        assert_eq!(
+            probe_error_class(&Error::Protocol("bad reply".into())),
+            "protocol"
+        );
+        assert_eq!(probe_error_class(&Error::StreamLimit), "protocol");
+    }
+
+    /// Classify a probe-stage error without collapsing transport
+    /// reachability into protocol failure (V397 evidence semantics).
+    fn probe_error_class(e: &Error) -> &'static str {
+        match e {
+            Error::Timeout(_) | Error::Transport(_) => "unreachable",
+            Error::Auth => "auth",
+            Error::Protocol(_) | Error::StreamLimit | Error::Unsupported(_) => "protocol",
+        }
+    }
+
+    /// Inputs for the unified live V380 verification probe. Secrets
+    /// stay in memory only; evidence records never include user/pass
+    /// or creds-bearing URLs.
+    struct LiveProbeInput {
+        host: String,
+        /// Configured/env device id. `None` triggers the production
+        /// ONVIF low-serial derivation inside the evidence-bearing run.
+        device_id: Option<u32>,
+        /// Settle-ordered username candidates; names stay out of evidence.
+        users: Vec<String>,
+        /// RTSP username used for the ONVIF derivation only.
+        rtsp_user: String,
+        pass: String,
+        channel: u32,
+        unit: String,
+        /// RTSP main URL used only for host/ONVIF endpoint derivation.
+        main_stream: String,
+        onvif_addr: String,
+    }
+
+    fn probe_json_id(v: &serde_json::Value) -> Option<u32> {
+        v.as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .or_else(|| v.as_str()?.parse().ok())
+    }
+
+    /// Resolve probe inputs from `V380_PROBE_CONFIG` plus explicit
+    /// `V380_LIVE_*` overrides. The config file is parsed locally; no
+    /// secret value is printed or written to evidence. Missing V380
+    /// identity keys are not setup failures: the probe uses the same
+    /// ONVIF derivation + username settle order as production.
+    fn resolve_live_probe_input() -> Result<LiveProbeInput, String> {
+        let env_user = std::env::var("V380_LIVE_USER").ok();
+        let mut host = std::env::var("V380_LIVE_HOST").ok();
+        let mut device_id = std::env::var("V380_LIVE_DEVID")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let mut pass = std::env::var("V380_LIVE_PASS").ok();
+        let mut channel = std::env::var("V380_LIVE_CH")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let mut unit = std::env::var("V380_LIVE_UNIT").ok();
+        let mut cfg_user: Option<String> = None;
+        let mut rtsp_user = String::new();
+        let mut main_stream = String::new();
+        let mut onvif_addr = String::new();
+
+        if let Ok(path) = std::env::var("V380_PROBE_CONFIG") {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("probe config unreadable: {e}"))?;
+            let cfg: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| format!("probe config json: {e}"))?;
+            if unit.is_none() {
+                unit = std::path::Path::new(&path)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_owned);
+            }
+            if let Some(main) = cfg
+                .get("sourcertsp")
+                .and_then(|v| v.get("mainStream"))
+                .and_then(serde_json::Value::as_str)
+            {
+                main_stream = main.to_owned();
+                let url = url::Url::parse(main)
+                    .map_err(|e| format!("probe config rtsp url: {e}"))?;
+                if host.is_none() {
+                    host = url.host_str().map(str::to_owned);
+                }
+                if pass.is_none() {
+                    pass = url
+                        .password()
+                        .filter(|p| !p.is_empty())
+                        .map(crate::decode_userinfo);
+                }
+                rtsp_user = crate::decode_userinfo(url.username());
+                cfg_user = cfg
+                    .get("audio")
+                    .and_then(|a| a.get("v380User"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned);
+                if channel.is_none() {
+                    channel = Some(crate::v380::channel_from_path(url.path()));
+                }
+            }
+            if device_id.is_none() {
+                device_id = cfg
+                    .get("audio")
+                    .and_then(|a| a.get("v380DeviceId"))
+                    .and_then(probe_json_id);
+            }
+            if let Some(addr) = cfg
+                .get("ptz")
+                .and_then(|v| v.get("onvifAddr"))
+                .and_then(serde_json::Value::as_str)
+            {
+                onvif_addr = addr.to_owned();
+            }
+        }
+
+        if main_stream.is_empty() {
+            if let Some(h) = host.as_deref() {
+                main_stream = format!("rtsp://{h}/");
+            }
+        }
+        let missing = [
+            host.is_none().then_some("host"),
+            pass.is_none().then_some("password"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(format!("missing probe input: {}", missing.join(",")));
+        }
+        let users = if let Some(u) = env_user {
+            vec![u]
+        } else {
+            crate::v380::username_candidates(cfg_user.as_deref(), &rtsp_user)
+        };
+        if users.is_empty() {
+            return Err("missing probe input: user candidate".to_owned());
+        }
+        Ok(LiveProbeInput {
+            host: host.expect("checked"),
+            device_id,
+            users,
+            rtsp_user,
+            pass: pass.expect("checked"),
+            channel: channel.unwrap_or(0),
+            unit: unit.unwrap_or_else(|| "env".to_owned()),
+            main_stream,
+            onvif_addr,
+        })
+    }
+
+    fn probe_evidence_base(input: &LiveProbeInput) -> serde_json::Value {
+        serde_json::json!({
+            "tsUnix": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            "unit": input.unit,
+            "host": input.host,
+            "deviceId": input.device_id,
+            "channel": input.channel,
+            "outcome": "pass",
+            "classification": "pass",
+            "stages": {},
+        })
+    }
+
+    fn probe_fail(
+        mut ev: serde_json::Value,
+        stage: &str,
+        classification: &str,
+        error: impl std::fmt::Display,
+    ) -> serde_json::Value {
+        ev["outcome"] = serde_json::json!("fail");
+        ev["classification"] = serde_json::json!(classification);
+        ev["errorStage"] = serde_json::json!(stage);
+        ev["error"] = serde_json::json!(error.to_string());
+        ev
+    }
+
+    fn append_probe_evidence(ev: &serde_json::Value) -> Result<(), String> {
+        let path = std::env::var("V380_EVIDENCE_PATH")
+            .unwrap_or_else(|_| "target/v380-probe-evidence.jsonl".to_owned());
+        let path = std::path::PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("evidence dir: {e}"))?;
+            }
+        }
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("evidence open: {e}"))?;
+        use std::io::Write as _;
+        writeln!(f, "{ev}").map_err(|e| format!("evidence write: {e}"))
+    }
+
+    /// Full pre-31 duplex probe: login/caps, lazy listen claim plus
+    /// media/keepalive evidence, lazy talk claim plus deterministic
+    /// frame sends, release, and one re-claim. Evidence objects contain
+    /// protocol facts only — never credentials.
+    #[allow(clippy::too_many_lines)]
+    async fn run_live_full_probe(input: LiveProbeInput) -> serde_json::Value {
+        let mut ev = probe_evidence_base(&input);
+        macro_rules! fail {
+            ($stage:expr, $class:expr, $err:expr) => {
+                return probe_fail(ev, $stage, $class, $err)
+            };
+        }
+
+        let device_id = if let Some(id) = input.device_id {
+            ev["stages"]["deriveDeviceId"] = serde_json::json!({
+                "attempted": false,
+                "source": "configured",
+            });
+            id
+        } else {
+            let Some(xaddr) = crate::v380::derive_xaddr(&input.main_stream, &input.onvif_addr)
+            else {
+                ev["stages"]["deriveDeviceId"] = serde_json::json!({
+                    "attempted": true,
+                    "derived": false,
+                    "reason": "no xaddr",
+                });
+                fail!("derive-device-id", "unreachable", "no ONVIF endpoint");
+            };
+            let creds = (!input.rtsp_user.is_empty())
+                .then_some((input.rtsp_user.as_str(), input.pass.as_str()));
+            let soap = onvif::SoapClient::new();
+            let derived = crate::v380::derive_device_id(
+                &soap,
+                &xaddr,
+                creds,
+                Duration::from_secs(3),
+            )
+            .await;
+            ev["stages"]["deriveDeviceId"] = serde_json::json!({
+                "attempted": true,
+                "derived": derived.is_some(),
+            });
+            let Some(id) = derived else {
+                fail!("derive-device-id", "unreachable", "ONVIF serial derivation failed");
+            };
+            id
+        };
+        ev["deviceId"] = serde_json::json!(device_id);
+        ev["userCandidateCount"] = serde_json::json!(input.users.len());
+
+        let (login_conn, user, login) = match crate::v380::V380Conn::login_viable(
+            &input.host,
+            device_id,
+            &input.users,
+            &input.pass,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                let class = if e.to_string().contains("non-1168") {
+                    "protocol"
+                } else {
+                    "unreachable"
+                };
+                fail!("login", class, e);
+            }
+        };
+        ev["stages"]["login"] = serde_json::json!({
+            "result": login.result,
+            "version": login.version,
+            "nChannels": login.n_channels,
+            "nAudioPri": login.n_audio_pri,
+            "nVideoPri": login.n_video_pri,
+            "nSpeaker": login.n_speaker,
+            "recDevId": login.rec_dev_id,
+            "domainPresent": !login.domain.is_empty(),
+        });
+        if login.result != crate::v380::login_result::OK {
+            fail!("login", "auth", format!("login result {}", login.result));
+        }
+        if login.version >= 31 {
+            fail!(
+                "login",
+                "protocol",
+                format!("version {} outside pre-31 lane", login.version)
+            );
+        }
+        drop(login_conn);
+
+        let claim = V380Claim {
+            host: input.host.clone(),
+            device_id,
+            user,
+            pass: input.pass.clone(),
+            channel: input.channel,
+            version: login.version,
+        };
+
+        let (mut rd, mut wr) = match LazyV380Stream::claim(&claim).await {
+            Ok(v) => v,
+            Err(e) => fail!("listen-claim", probe_error_class(&e), e),
+        };
+        let mut listen = serde_json::json!({
+            "claimed": true,
+            "keepaliveSent": 0,
+            "keepaliveErrors": 0,
+            "fragmentTypes": {},
+            "audioFrames": 0,
+            "nonzeroFrames": 0,
+            "nonzeroBytes": 0,
+            "predictorChecked": 0,
+            "predictorOk": 0,
+        });
+        if wr.keepalive_stream(input.channel, true).await.is_err() {
+            listen["keepaliveErrors"] = serde_json::json!(1);
+        } else {
+            listen["keepaliveSent"] = serde_json::json!(1);
+        }
+        let deadline = tokio::time::sleep(Duration::from_secs(6));
+        tokio::pin!(deadline);
+        let mut keepalive_tick = tokio::time::interval(Duration::from_millis(2_500));
+        keepalive_tick.tick().await;
+        let mut pending = Vec::<u8>::new();
+        let mut read_error: Option<String> = None;
+        loop {
+            tokio::select! {
+                () = &mut deadline => break,
+                _ = keepalive_tick.tick() => {
+                    if wr.keepalive_stream(input.channel, true).await.is_err() {
+                        listen["keepaliveErrors"] = serde_json::json!(
+                            listen["keepaliveErrors"].as_u64().unwrap_or(0) + 1
+                        );
+                    } else {
+                        listen["keepaliveSent"] = serde_json::json!(
+                            listen["keepaliveSent"].as_u64().unwrap_or(0) + 1
+                        );
+                    }
+                }
+                frag = rd.next_fragment() => {
+                    match frag {
+                        Ok(frag) => {
+                            let key = frag.type_.to_string();
+                            let types = listen["fragmentTypes"].as_object_mut().expect("types object");
+                            let n = types.get(&key).and_then(serde_json::Value::as_u64).unwrap_or(0) + 1;
+                            types.insert(key, serde_json::json!(n));
+                            if frag.type_ == crate::v380::AUDIO_TYPE_IMA {
+                                if frag.index == 0 {
+                                    pending.clear();
+                                }
+                                pending.extend_from_slice(&frag.payload);
+                                if frag.index + 1 == frag.total {
+                                    let frame = std::mem::take(&mut pending);
+                                    let nz = frame
+                                        .iter()
+                                        .skip(crate::v380::AUDIO_FRAME_INNER_HDR)
+                                        .filter(|&&b| b != 0)
+                                        .count() as u64;
+                                    listen["audioFrames"] = serde_json::json!(
+                                        listen["audioFrames"].as_u64().unwrap_or(0) + 1
+                                    );
+                                    listen["nonzeroBytes"] = serde_json::json!(
+                                        listen["nonzeroBytes"].as_u64().unwrap_or(0) + nz
+                                    );
+                                    if nz > 0 {
+                                        listen["nonzeroFrames"] = serde_json::json!(
+                                            listen["nonzeroFrames"].as_u64().unwrap_or(0) + 1
+                                        );
+                                    }
+                                    if frame.len() >= crate::v380::AUDIO_FRAME_INNER_HDR + crate::v380::IMA_BLOCK_BYTES {
+                                        let hdr = crate::v380::AUDIO_FRAME_INNER_HDR;
+                                        let block: &[u8; crate::v380::IMA_BLOCK_BYTES] = frame[hdr..hdr + crate::v380::IMA_BLOCK_BYTES]
+                                            .try_into()
+                                            .expect("block-sized slice");
+                                        let pcm = crate::v380::ima_decode_block(block);
+                                        let peak = pcm.iter().map(|s| s.abs()).max().unwrap_or(0);
+                                        listen["predictorChecked"] = serde_json::json!(
+                                            listen["predictorChecked"].as_u64().unwrap_or(0) + 1
+                                        );
+                                        if block[2] <= 88 {
+                                            listen["predictorOk"] = serde_json::json!(
+                                                listen["predictorOk"].as_u64().unwrap_or(0) + 1
+                                            );
+                                        }
+                                        listen["lastPeak"] = serde_json::json!(peak);
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            read_error = Some(e.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if wr.keepalive_stream(input.channel, false).await.is_ok() {
+            listen["keepaliveSent"] =
+                serde_json::json!(listen["keepaliveSent"].as_u64().unwrap_or(0) + 1);
+        }
+        if let Some(e) = read_error {
+            listen["readError"] = serde_json::json!(e);
+        }
+        drop(wr);
+        drop(rd);
+        ev["stages"]["listen"] = listen.clone();
+        let audio_frames = listen["audioFrames"].as_u64().unwrap_or(0);
+        if audio_frames == 0 {
+            fail!(
+                "listen-media",
+                "media-absence",
+                "no type-22 IMA frames decoded"
+            );
+        }
+        let predictor_checked = listen["predictorChecked"].as_u64().unwrap_or(0);
+        if predictor_checked > 0 && listen["predictorOk"].as_u64().unwrap_or(0) < predictor_checked
+        {
+            fail!("listen-decode", "protocol", "IMA predictor sanity failed");
+        }
+
+        let mut talk = serde_json::json!({
+            "claimed": false,
+            "framesSent": 0,
+            "pacedMs": 63,
+            "keepalive188Sent": false,
+            "sendError": serde_json::Value::Null,
+            "released": false,
+            "reclaimOk": false,
+        });
+        let mut talk_conn = match LazyV380::claim(&claim).await {
+            Ok(c) => c,
+            Err(e) => {
+                ev["stages"]["talk"] = talk;
+                fail!("talk-claim", probe_error_class(&e), e);
+            }
+        };
+        talk["claimed"] = serde_json::json!(true);
+        let mut enc = crate::v380::ImaEncoder::new();
+        let pcm: Vec<i16> = (0..crate::v380::IMA_BLOCK_SAMPLES)
+            .map(|i| ((i % 41) as i16 - 20) * 20)
+            .collect();
+        let mut talk_send_error: Option<String> = None;
+        for seq in 0..16_u8 {
+            if let Err(e) = talk_conn
+                .send_talk_block(&enc.encode_block(&pcm), seq)
+                .await
+            {
+                talk_send_error = Some(e.to_string());
+                break;
+            }
+            talk["framesSent"] = serde_json::json!(seq + 1);
+            tokio::time::sleep(Duration::from_millis(63)).await;
+        }
+        if let Some(e) = talk_send_error {
+            talk["sendError"] = serde_json::json!(e);
+        }
+        drop(talk_conn);
+        talk["released"] = serde_json::json!(true);
+        let reclaim = LazyV380::claim(&claim).await;
+        talk["reclaimOk"] = serde_json::json!(reclaim.is_ok());
+        drop(reclaim);
+        ev["stages"]["talk"] = talk.clone();
+        if talk["sendError"].is_string() {
+            fail!(
+                "talk-send",
+                "protocol",
+                talk["sendError"].as_str().unwrap_or("send error")
+            );
+        }
+        if !talk["reclaimOk"].as_bool().unwrap_or(false) {
+            fail!("teardown-reclaim", "protocol", "talk slot re-claim failed");
+        }
+        ev["stages"]["teardown"] = serde_json::json!({
+            "listenClosed": true,
+            "talkClosed": true,
+            "reclaimProved": true,
+        });
+        ev
+    }
+
+    /// Unified committed live verification harness. Run one unit per
+    /// invocation, either with `V380_PROBE_CONFIG=<monitor json>` or
+    /// explicit `V380_LIVE_*` env. `V380_EVIDENCE_PATH` chooses the
+    /// JSONL artifact. The test appends evidence before asserting.
+    #[tokio::test]
+    #[ignore = "needs a live V380 camera on :8800"]
+    async fn v380_live_full_probe() {
+        let input = resolve_live_probe_input().expect("probe input");
+        let evidence = run_live_full_probe(input).await;
+        append_probe_evidence(&evidence).expect("append evidence");
+        assert_eq!(
+            evidence["outcome"],
+            serde_json::json!("pass"),
+            "live V380 probe failed: {evidence}"
+        );
     }
 
     /// Live listen probe (R77's inner-header `?`) — run against a

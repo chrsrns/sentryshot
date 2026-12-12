@@ -112,6 +112,9 @@ pub struct AudioEntry {
     /// Installed-claim generation owned by `talk_owner` — scopes
     /// claim-death releases (V275).
     claim_gen: Mutex<Option<u64>>,
+    /// Death observed after install but before attach registration —
+    /// replayed only if the completed claim generation matches.
+    pending_talk_death: Mutex<Option<u64>>,
     consumers: Mutex<HashMap<ConsumerId, Consumer>>,
 }
 
@@ -128,6 +131,7 @@ impl AudioEntry {
             persisted: Mutex::new(HashSet::new()),
             ctrl_tx: broadcast::channel(16).0,
             claim_gen: Mutex::new(None),
+            pending_talk_death: Mutex::new(None),
             consumers: Mutex::new(HashMap::new()),
         }
     }
@@ -142,6 +146,12 @@ impl AudioEntry {
     /// persisted marks from monitor config.
     pub async fn session_marks(&self) -> Vec<String> {
         self.session_marks.lock().await.iter().cloned().collect()
+    }
+
+    /// Last-seen persisted mark mirror — oracle healing purges this
+    /// before attach composes the direct grant caps.
+    pub async fn persisted_marks(&self) -> Vec<String> {
+        self.persisted.lock().await.iter().cloned().collect()
     }
 
     /// `talk` interest granted to this consumer iff the lock is free
@@ -161,6 +171,7 @@ impl AudioEntry {
         if *owner == Some(consumer) {
             *owner = None;
             *self.claim_gen.lock().await = None;
+            *self.pending_talk_death.lock().await = None;
             drop(owner);
             // V275 — active `:8800` release + queue flush ∀ paths.
             if let SessionSlot::Open(open) = &*self.slot.read().await {
@@ -181,7 +192,7 @@ impl AudioEntry {
 
     /// Whether this consumer holds listen interest (V283 —
     /// a re-attach ⊥ double-counts the claim's install gate).
-    async fn owns_listen(&self, consumer: ConsumerId) -> bool {
+    pub async fn owns_listen(&self, consumer: ConsumerId) -> bool {
         self.consumers
             .lock()
             .await
@@ -206,13 +217,20 @@ impl AudioEntry {
         if !consumers.contains_key(&id) && consumers.len() >= MAX_CONSUMERS {
             return false;
         }
-        consumers.insert(
-            id,
-            Consumer {
-                interest,
-                drop_tx: drop_tx.clone(),
-            },
-        );
+        match consumers.entry(id) {
+            std::collections::hash_map::Entry::Occupied(mut existing) => {
+                let c = existing.get_mut();
+                c.interest.listen |= interest.listen;
+                c.interest.talk |= interest.talk;
+                c.drop_tx = drop_tx.clone();
+            }
+            std::collections::hash_map::Entry::Vacant(vacant) => {
+                vacant.insert(Consumer {
+                    interest,
+                    drop_tx: drop_tx.clone(),
+                });
+            }
+        }
         true
     }
 
@@ -344,24 +362,48 @@ impl AudioEntry {
             _ => None,
         }
     }
+    /// Record the generation for a completed claim install. A death
+    /// already observed for that generation is replayed; a stale
+    /// pre-registration death remains inert because generation mismatch
+    /// means its claim was superseded.
+    async fn record_claim_gen(&self, claim_gen: u64) {
+        *self.claim_gen.lock().await = Some(claim_gen);
+        let replay = {
+            let mut pending = self.pending_talk_death.lock().await;
+            pending.take() == Some(claim_gen)
+        };
+        if replay {
+            self.talker_died(claim_gen).await;
+        }
+    }
+
     /// Claim-scoped talker death (V275) — drop the dead claim's
     /// lock + interest (⊥ mark, ⊥ session-fatal); the RTSP session
     /// survives for listen. Generation-scoped: a superseded claim's
     /// late fault ⊥ revokes a new owner.
     async fn talker_died(&self, claim_gen: u64) {
-        if *self.claim_gen.lock().await != Some(claim_gen) {
+        let registered = *self.claim_gen.lock().await;
+        if registered != Some(claim_gen) {
+            if registered.is_none() {
+                *self.pending_talk_death.lock().await = Some(claim_gen);
+            }
             return;
         }
         let Some(owner) = *self.talk_owner.lock().await else {
             return;
         };
         self.release_talk(owner).await;
+        // Truthful free state must reach busy subscribers before a
+        // sole owner's interest removal can close the session and
+        // collapse caps to all-false.
+        self.broadcast_caps().await;
         if self.has_interest(owner).await && !self.remove_interest(owner, Direction::Talk).await {
             self.detach(owner).await;
         }
         _ = self.ctrl_tx.send(
             serde_json::json!({
                 "type": "error",
+                "direction": "talk",
                 "message": "talk claim lost",
             })
             .to_string(),
@@ -377,6 +419,7 @@ impl AudioEntry {
         _ = self.ctrl_tx.send(
             serde_json::json!({
                 "type": "error",
+                "direction": "listen",
                 "message": "unsupported camera audio codec",
             })
             .to_string(),
@@ -421,13 +464,19 @@ pub enum Attach {
         Option<broadcast::Receiver<PcmChunk>>,
         broadcast::Receiver<String>,
     ),
-    /// `busy` — talk lock held by another consumer.
-    Busy,
+    /// `busy` — talk lock held by another consumer. Carries the
+    /// entry ctrl broadcast so the denied consumer still sees the
+    /// release `caps` without being registered as an attached consumer.
+    Busy(broadcast::Receiver<String>),
     /// `error` — a claim-time fault (V275): transient, retryable —
     /// ⊥ mark (⊥ `Unsupported`), ⊥ WS close (⊥ `Fault`).
     Retryable(String),
     /// `error` — direction marked unsupported (persisted ∪ session).
     Unsupported,
+    /// `error` — the live session never negotiated this direction.
+    /// Direction-scoped and non-fatal: a close would kill the
+    /// consumer's valid hold on the other direction.
+    Unserved(String),
     /// `error` — open fault; joiners share the same message.
     Fault(String),
     /// `error` + close — consumer bound exceeded.
@@ -601,8 +650,12 @@ impl AudioService {
         }
         *entry.persisted.lock().await = persisted_marks.iter().cloned().collect();
 
+        // Subscribe BEFORE the lock attempt — a release broadcast
+        // landing between a failed take and a later subscribe would
+        // be missed, leaving the denied control busy-marked forever.
+        let busy_rx = (direction == Direction::Talk).then(|| entry.ctrl_tx.subscribe());
         if direction == Direction::Talk && !entry.try_take_talk(consumer).await {
-            return Attach::Busy;
+            return Attach::Busy(busy_rx.expect("subscribed above"));
         }
 
         // Ensure a session exists. `want_talk` = talk unmarked —
@@ -612,6 +665,20 @@ impl AudioService {
         let outcome = self.ensure_open(entry, consumer, want_talk).await;
         match outcome {
             Ok(open) => {
+                // A joined/returned open is grantable only while it is
+                // still the live slot session. Teardown/key replacement
+                // invalidates the outcome before caps or interest install.
+                let current = {
+                    let slot = entry.slot.read().await;
+                    matches!(&*slot, SessionSlot::Open(o) if Arc::ptr_eq(o, &open))
+                        && !open.session.dead()
+                };
+                if !current {
+                    if direction == Direction::Talk {
+                        self.release_talk_broadcast(entry, consumer).await;
+                    }
+                    return Attach::Retryable(format!("{name} unavailable in session"));
+                }
                 // Session usable for the direction? A listen-only open
                 // can't serve talk (sendonly ⊥ addable mid-session).
                 let serves = match direction {
@@ -620,11 +687,16 @@ impl AudioService {
                 };
                 if !serves {
                     if direction == Direction::Talk {
-                        entry.release_talk(consumer).await;
+                        self.release_talk_broadcast(entry, consumer).await;
                     }
-                    // Direction faulted during open — mark surfaced via
-                    // `error`; caps ctrl reports the merged set.
-                    return Attach::Fault(format!("{name} unavailable in session"));
+                    // Direction faulted during open — prefer the exact
+                    // open advisory over the generic unavailable string;
+                    // caps ctrl reports the merged set.
+                    return Attach::Unserved(
+                        open.session
+                            .open_advisory()
+                            .unwrap_or_else(|| format!("{name} unavailable in session")),
+                    );
                 }
                 // V275 — lazily-claimed talker: the exclusive lock
                 // is held; run the `:8800` handshake pre-register.
@@ -635,7 +707,7 @@ impl AudioService {
                 }
                 if !entry.register(consumer, Interest::default(), drop_tx).await {
                     if direction == Direction::Talk {
-                        entry.release_talk(consumer).await;
+                        self.release_talk_broadcast(entry, consumer).await;
                     }
                     return Attach::Full;
                 }
@@ -663,15 +735,24 @@ impl AudioService {
                 }
                 if new_listen {
                     open.session.note_listen(1).await;
-                    if open.session.claim_listen().await.is_err() {
-                        _ = entry.ctrl_tx.send(
-                            serde_json::json!({
-                                "type": "error",
-                                "message": "listen unavailable",
-                            })
-                            .to_string(),
-                        );
-                    }
+                    // Claim installation is asynchronous: a wedged V380
+                    // handshake must not hold the websocket attach hostage.
+                    // The consumer is already subscribed, so a later fault
+                    // still reaches its ctrl stream.
+                    let session = open.session.clone();
+                    let ctrl_tx = entry.ctrl_tx.clone();
+                    tokio::spawn(async move {
+                        if session.claim_listen().await.is_err() {
+                            _ = ctrl_tx.send(
+                                serde_json::json!({
+                                    "type": "error",
+                                    "direction": "listen",
+                                    "message": "listen unavailable",
+                                })
+                                .to_string(),
+                            );
+                        }
+                    });
                 }
                 let pcm = if direction == Direction::Listen {
                     entry.subscribe_pcm().await
@@ -682,7 +763,7 @@ impl AudioService {
             }
             Err(e) => {
                 if direction == Direction::Talk {
-                    entry.release_talk(consumer).await;
+                    self.release_talk_broadcast(entry, consumer).await;
                 }
                 Attach::Fault(e.message)
             }
@@ -698,8 +779,11 @@ impl AudioService {
         direction: Direction,
     ) {
         if direction == Direction::Talk {
+            let was_owner = entry.owns_talk(consumer).await;
             entry.release_talk(consumer).await;
-            self.broadcast_caps(entry).await;
+            if was_owner {
+                self.broadcast_caps(entry).await;
+            }
         }
         if direction == Direction::Listen {
             entry.release_listen(consumer).await;
@@ -712,10 +796,14 @@ impl AudioService {
     /// WS-close path — release talk, remove consumer, close-if-idle.
     pub async fn detach(&self, entry: &Arc<AudioEntry>, consumer: ConsumerId) {
         let was_owner = entry.owns_talk(consumer).await;
-        entry.detach(consumer).await;
         if was_owner {
-            self.broadcast_caps(entry).await;
+            // Release + broadcast while the live session is still
+            // installed; entry.detach may be the final interest drop
+            // and close it, which would otherwise report talkFree:false.
+            entry.release_talk(consumer).await;
+            entry.broadcast_caps().await;
         }
+        entry.detach(consumer).await;
     }
 
     /// Revoke a held talk lock + the owner's talk interest —
@@ -738,6 +826,13 @@ impl AudioService {
                 entry.detach(owner).await;
             }
         }
+    }
+
+    /// Release a consumer's tentative/held talk lock on an attach
+    /// fault + truthfully broadcast the resulting free state.
+    async fn release_talk_broadcast(&self, entry: &Arc<AudioEntry>, consumer: ConsumerId) {
+        entry.release_talk(consumer).await;
+        self.broadcast_caps(entry).await;
     }
 
     /// `caps` broadcast to every attached consumer — current session
@@ -765,22 +860,26 @@ impl AudioService {
         };
         if !valid {
             open.session.release_talk().await;
-            entry.release_talk(consumer).await;
+            self.release_talk_broadcast(entry, consumer).await;
             return Err(Attach::Retryable("talk unavailable in session".to_owned()));
         }
         match outcome {
             TalkClaim::Ready => {
-                *entry.claim_gen.lock().await = Some(open.session.talk_gen());
-                Ok(())
+                entry.record_claim_gen(open.session.talk_gen()).await;
+                if entry.owns_talk(consumer).await {
+                    Ok(())
+                } else {
+                    Err(Attach::Retryable("talk unavailable in session".to_owned()))
+                }
             }
             TalkClaim::Busy => {
-                entry.release_talk(consumer).await;
+                self.release_talk_broadcast(entry, consumer).await;
                 Err(Attach::Retryable(
                     "talk busy — another talker active".to_owned(),
                 ))
             }
             TalkClaim::Unreachable => {
-                entry.release_talk(consumer).await;
+                self.release_talk_broadcast(entry, consumer).await;
                 Err(Attach::Retryable("talk unavailable in session".to_owned()))
             }
             TalkClaim::Refused => {
@@ -863,6 +962,12 @@ impl AudioService {
             Ok(open) => SessionSlot::Open(open.clone()),
             Err(_) => SessionSlot::Closed,
         };
+        if matches!(&outcome.0, Ok(_)) {
+            // The do_open-time broadcast necessarily predates slot
+            // install; repeat it now so existing subscribers receive
+            // truthful served caps and healed mark state.
+            entry.broadcast_caps().await;
+        }
         match outcome.0 {
             Ok(open) => Ok(open),
             Err(e) => Err(e),
@@ -905,6 +1010,7 @@ impl AudioService {
         let mut dead_rx = session.dead_rx();
         let mut talk_dead_rx = session.talk_dead_rx();
         let mut bad_listen_rx = session.bad_listen_rx();
+        let mut last_talk_death: Option<u64> = None;
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -920,8 +1026,12 @@ impl AudioService {
                     }
                     r = async {
                         match &mut talk_dead_rx {
+                            // Wait for a generation CHANGE — a nonzero
+                            // stale value satisfies `!= 0` forever and
+                            // would hot-spin the watcher after the
+                            // first death.
                             Some(rx) => rx
-                                .wait_for(|g| *g != 0)
+                                .wait_for(|g| *g != 0 && Some(*g) != last_talk_death)
                                 .await
                                 .map(|g| *g),
                             None => std::future::pending().await,
@@ -929,6 +1039,7 @@ impl AudioService {
                     } => {
                         match r {
                             Ok(claim_gen) => {
+                                last_talk_death = Some(claim_gen);
                                 if let Some(e) = weak.upgrade() {
                                     e.talker_died(claim_gen).await;
                                 }
@@ -1072,6 +1183,7 @@ mod tests {
         interest: std::sync::atomic::AtomicI64,
         fault: bool,
         bad_tx: watch::Sender<bool>,
+        gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
     }
 
     struct StubSession {
@@ -1168,6 +1280,10 @@ mod tests {
                 return Ok(());
             };
             l.claims.fetch_add(1, Ordering::SeqCst);
+            let gate = l.gate.lock().await.clone();
+            if let Some(g) = gate {
+                g.notified().await;
+            }
             if l.fault {
                 Err(Error::Protocol("claim refused".into()))
             } else {
@@ -1176,6 +1292,10 @@ mod tests {
         }
         fn bad_listen_rx(&self) -> Option<watch::Receiver<bool>> {
             self.lazy_listen.as_ref().map(|l| l.bad_tx.subscribe())
+        }
+        fn dead(&self) -> bool {
+            let rx = self.dead_rx();
+            *rx.borrow()
         }
     }
 
@@ -1277,6 +1397,7 @@ mod tests {
                 interest: std::sync::atomic::AtomicI64::new(0),
                 fault,
                 bad_tx: watch::channel(false).0,
+                gate: Mutex::new(None),
             }),
             advisory: None,
         })
@@ -1348,6 +1469,71 @@ mod tests {
         assert!(!e.talk_owned().await);
         assert_eq!(e.consumer_count().await, 1);
         assert_eq!(sess.closed.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn absent_interest_talk_end_is_noop() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ctrl = match svc
+            .attach(&e, &mid(), 1, Direction::Listen, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(_, _, rx) => rx,
+            other => panic!("expected open, got {other:?}"),
+        };
+        svc.remove_direction(&e, 1, Direction::Talk).await;
+        assert!(ctrl.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn lazy_claim_failure_broadcasts_talk_free_to_busy_waiter() {
+        let sess = lazy_session(TalkClaim::Unreachable);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *sess.lazy.as_ref().unwrap().gate.lock().await = Some(gate.clone());
+        let client = stub_client(sess.clone());
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let svc_first = svc.clone();
+        let e_first = e.clone();
+        let drop_first = drop_tx.clone();
+        let first = tokio::spawn(async move {
+            svc_first
+                .attach(&e_first, &mid(), 1, Direction::Talk, &[], &drop_first)
+                .await
+        });
+        for _ in 0..100 {
+            if sess.lazy.as_ref().unwrap().claims.load(Ordering::SeqCst) == 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sess.lazy.as_ref().unwrap().claims.load(Ordering::SeqCst), 1);
+
+        let mut busy_ctrl = match svc
+            .attach(&e, &mid(), 2, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Busy(rx) => rx,
+            other => panic!("expected busy, got {other:?}"),
+        };
+        gate.notify_one();
+        match first.await.unwrap() {
+            Attach::Retryable(_) => {}
+            other => panic!("expected Retryable, got {other:?}"),
+        }
+        let msg = tokio::time::timeout(Duration::from_secs(2), busy_ctrl.recv())
+            .await
+            .expect("claim-fail release caps within 2s")
+            .expect("ctrl channel");
+        let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(v["type"], "caps");
+        assert_eq!(v["talkFree"], true);
     }
 
     #[tokio::test]
@@ -1461,6 +1647,8 @@ mod tests {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         while let Ok(Ok(msg)) = tokio::time::timeout_at(deadline, ctrl.recv()).await {
             if msg.contains("talk claim lost") {
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                assert_eq!(v["direction"], "talk");
                 saw_error = true;
                 break;
             }
@@ -1559,11 +1747,23 @@ mod tests {
             .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx())
             .await;
         assert!(matches!(first, Attach::Open(..)));
-        let second = svc
+        let mut busy_ctrl = match svc
             .attach(&e, &mid(), 2, Direction::Talk, &[], &drop_tx())
-            .await;
-        assert!(matches!(second, Attach::Busy));
+            .await
+        {
+            Attach::Busy(rx) => rx,
+            other => panic!("expected busy, got {other:?}"),
+        };
+        assert_eq!(e.consumer_count().await, 1, "busy denial stays unregistered");
+        assert!(!e.has_interest(2).await);
         svc.remove_direction(&e, 1, Direction::Talk).await;
+        let msg = tokio::time::timeout(Duration::from_secs(2), busy_ctrl.recv())
+            .await
+            .expect("release caps within 2s")
+            .expect("ctrl channel");
+        let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+        assert_eq!(v["type"], "caps");
+        assert_eq!(v["talkFree"], true);
         let third = svc
             .attach(&e, &mid(), 2, Direction::Talk, &[], &drop_tx())
             .await;
@@ -1664,8 +1864,8 @@ mod tests {
             .attach(&e, &mid(), 2, Direction::Listen, &[], &drop_tx())
             .await
         {
-            Attach::Fault(_) => {}
-            _ => panic!("expected fault"),
+            Attach::Unserved(_) => {}
+            _ => panic!("expected unserved"),
         }
     }
 
@@ -1938,6 +2138,8 @@ mod tests {
                     .expect("error ctrl within 2s")
                     .expect("ctrl channel");
                 assert!(msg.contains("\"error\""), "{msg}");
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                assert_eq!(v["direction"], "listen");
             }
             other => panic!("expected open, got {other:?}"),
         }
@@ -1945,6 +2147,237 @@ mod tests {
         assert_eq!(l.claims.load(Ordering::SeqCst), 1);
         assert_eq!(l.interest.load(Ordering::SeqCst), 1);
         assert!(e.session_marks.lock().await.is_empty(), "⊥ mark");
+    }
+
+
+
+
+    /// Oracle-healed persisted marks produce truthful post-install
+    /// caps: consumers must not retain a stale unsupported mark or a
+    /// pre-install all-false caps shape.
+    #[tokio::test]
+    async fn served_mark_heal_broadcasts_installed_caps() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let mut ctrl = e.ctrl_tx.subscribe();
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(
+                &e,
+                &mid(),
+                1,
+                Direction::Talk,
+                &["listen".to_owned()],
+                &drop_tx,
+            )
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected open, got {other:?}"),
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut healed = false;
+        while tokio::time::Instant::now() < deadline && !healed {
+            let Ok(msg) = tokio::time::timeout_at(deadline, ctrl.recv()).await else {
+                break;
+            };
+            let Ok(msg) = msg else { continue };
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            if v["type"] == "caps" {
+                healed = v["listen"] == true
+                    && v["talk"] == true
+                    && !v["unsupported"]
+                        .as_array()
+                        .is_some_and(|m| m.iter().any(|x| x == "listen"));
+            }
+        }
+        assert!(healed, "post-install caps must report served directions without healed mark");
+    }
+
+    /// Sole-owner WS detach broadcasts a truthful free lock before
+    /// idle teardown can collapse caps to all-false.
+    #[tokio::test]
+    async fn sole_owner_detach_broadcasts_talk_free_before_teardown() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let mut ctrl = e.ctrl_tx.subscribe();
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected open, got {other:?}"),
+        }
+        while ctrl.try_recv().is_ok() {}
+        svc.detach(&e, 1).await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        let mut saw_free = false;
+        while tokio::time::Instant::now() < deadline && !saw_free {
+            let Ok(msg) = tokio::time::timeout_at(deadline, ctrl.recv()).await else {
+                break;
+            };
+            let Ok(msg) = msg else { continue };
+            let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+            saw_free |= v["type"] == "caps" && v["talkFree"] == true;
+        }
+        assert!(saw_free, "detach must broadcast talkFree true before teardown");
+    }
+
+    /// A lazy talker can die after install but before attach records
+    /// the claim generation. The early death must be replayed when
+    /// registration completes rather than dropped as a generation
+    /// mismatch.
+    #[tokio::test]
+    async fn talk_death_before_generation_registration_is_not_lost() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        e.register(
+            1,
+            Interest {
+                listen: false,
+                talk: true,
+            },
+            &drop_tx,
+        )
+        .await;
+        assert!(e.try_take_talk(1).await);
+        e.talker_died(7).await;
+        assert!(
+            e.owns_talk(1).await,
+            "unregistered early death must stay pending, not revoke blindly"
+        );
+        e.record_claim_gen(7).await;
+        assert!(!e.owns_talk(1).await, "registered pending death revokes owner");
+        assert!(
+            !e.has_interest(1).await,
+            "registered pending death removes talk interest"
+        );
+    }
+
+    /// One websocket consumer can hold both directions. Attaching
+    /// the second direction preserves the first; stopping the second
+    /// leaves the original talk hold intact.
+    #[tokio::test]
+    async fn second_direction_attach_preserves_first_interest() {
+        let sess = ok_session(true, true);
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected talk open, got {other:?}"),
+        }
+        match svc
+            .attach(&e, &mid(), 1, Direction::Listen, &[], &drop_tx)
+            .await
+        {
+            Attach::Open(..) => {}
+            other => panic!("expected listen open, got {other:?}"),
+        }
+        {
+            let consumers = e.consumers.lock().await;
+            let c = consumers.get(&1).expect("consumer registered");
+            assert!(c.interest.talk, "listen attach must preserve talk interest");
+            assert!(c.interest.listen, "listen interest installed");
+        }
+        svc.remove_direction(&e, 1, Direction::Listen).await;
+        assert!(e.has_interest(1).await, "talk interest keeps consumer attached");
+        assert!(e.owns_talk(1).await, "talk lock survives listen-stop");
+    }
+
+    /// A dead/replaced open never grants talk: the tentative lock
+    /// unwinds and the attach surfaces a retryable session error.
+    #[tokio::test]
+    async fn dead_open_session_faults_talk_attach() {
+        let sess = ok_session(true, true);
+        let (dead_tx, dead_rx) = watch::channel(false);
+        *sess.dead.lock().unwrap() = Some(dead_rx);
+        let client = stub_client(sess.clone());
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (pcm_tx, _) = broadcast::channel(1);
+        let open = Arc::new(OpenSession {
+            session: sess.clone(),
+            caps: sess.caps(),
+            pcm_tx,
+            _pump: tokio::spawn(async {}),
+            _death_watch: tokio::spawn(async {}),
+        });
+        *e.slot.write().await = SessionSlot::Open(open);
+        dead_tx.send(true).unwrap();
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let attach = svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await;
+        assert!(
+            matches!(attach, Attach::Retryable(ref msg) if msg.contains("talk unavailable")),
+            "{attach:?}"
+        );
+        assert!(!e.talk_owned().await, "dead-session grant must release the lock");
+    }
+
+    /// An all-caps-faulted open with an operator advisory carries
+    /// that exact explanation through the direction fault (⊥ the
+    /// generic unavailable string).
+    #[tokio::test]
+    async fn caps_fault_uses_open_advisory() {
+        let sess = advisory_session("v380 dialect >=31: AES-media unavailable");
+        let client = stub_client(sess);
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match svc
+            .attach(&e, &mid(), 1, Direction::Talk, &[], &drop_tx)
+            .await
+        {
+            Attach::Unserved(msg) => assert_eq!(
+                msg, "v380 dialect >=31: AES-media unavailable",
+                "unserved must preserve the operator advisory"
+            ),
+            other => panic!("expected unserved, got {other:?}"),
+        }
+    }
+
+    /// A wedged listen claim never stalls the websocket attach: the
+    /// consumer attaches to the parked broadcast, while the async
+    /// claim fault still errors the ctrl.
+    #[tokio::test]
+    async fn wedged_listen_claim_does_not_stall_attach() {
+        let sess = listen_lazy_session(true);
+        let gate = Arc::new(tokio::sync::Notify::new());
+        *sess.lazy_listen.as_ref().unwrap().gate.lock().await = Some(gate.clone());
+        let client = stub_client(sess.clone());
+        let (svc, _, _) = svc(client.clone());
+        let e = entry_of(&svc, &client);
+        let (drop_tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let attach = tokio::time::timeout(
+            Duration::from_millis(100),
+            svc.attach(&e, &mid(), 1, Direction::Listen, &[], &drop_tx),
+        )
+        .await
+        .expect("attach must not await the listen claim");
+        let mut ctrl = match attach {
+            Attach::Open(.., ctrl) => ctrl,
+            other => panic!("expected open, got {other:?}"),
+        };
+        gate.notify_one();
+        let msg = tokio::time::timeout(Duration::from_secs(2), ctrl.recv())
+            .await
+            .expect("claim fault ctrl within 2s")
+            .expect("ctrl channel");
+        assert!(msg.contains("listen unavailable"), "{msg}");
     }
 
     /// V280 — a non-fatal open verdict errors the ctrl once per
@@ -1991,7 +2424,13 @@ mod tests {
             other => panic!("expected open, got {other:?}"),
         }
         let l = sess.lazy_listen.as_ref().unwrap();
-        assert_eq!(l.claims.load(Ordering::SeqCst), 1);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while l.claims.load(Ordering::SeqCst) == 0 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("first async claim within 2s");
         svc.detach(&e, 1).await;
         assert_eq!(
             l.interest.load(Ordering::SeqCst),
@@ -2005,7 +2444,13 @@ mod tests {
             Attach::Open(..) => {}
             other => panic!("expected open, got {other:?}"),
         }
-        assert_eq!(l.claims.load(Ordering::SeqCst), 2, "re-attach re-claims");
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while l.claims.load(Ordering::SeqCst) < 2 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("re-attach re-claims within 2s");
         svc.detach(&e, 2).await;
     }
 
@@ -2084,7 +2529,11 @@ mod tests {
             else {
                 break;
             };
-            saw_error |= msg.contains("\"error\"");
+            if msg.contains("\"error\"") {
+                let v: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                assert_eq!(v["direction"], "listen");
+                saw_error = true;
+            }
             saw_caps |= msg.contains("\"listen\"") && msg.contains("caps");
             if saw_error && saw_caps {
                 break;

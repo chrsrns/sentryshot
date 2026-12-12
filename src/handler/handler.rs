@@ -1314,9 +1314,15 @@ async fn audio_consumer(
                                     // busy/unsupported leaves the
                                     // directionless clock armed.
                                     has_interest = e.has_interest(consumer).await;
-                                    if has_interest {
-                                        pcm_rx = e.subscribe_pcm().await;
-                                    }
+                                    // Camera PCM is listen-direction
+                                    // media — a talk-only hold never
+                                    // installs forwarding, however the
+                                    // attach outcome settled.
+                                    pcm_rx = if e.owns_listen(consumer).await {
+                                        e.subscribe_pcm().await
+                                    } else {
+                                        None
+                                    };
                                 }
                                 None => break,
                             }
@@ -1411,7 +1417,7 @@ async fn audio_consumer(
             },
             drop = drop_rx.recv() => match drop {
                 Some(audio::ConsumerDrop::Error(msg, code)) => {
-                    _ = socket.send(error_ctrl(&msg)).await;
+                    _ = socket.send(error_ctrl(&msg, None)).await;
                     _ = socket.send(close_frame(code)).await;
                     break;
                 }
@@ -1515,7 +1521,7 @@ async fn attach_direction(
         audio::Attach::Open(caps, _pcm, rx) => {
             *ctrl_rx = Some(rx);
             // `caps` — grant/report: merged mark set + lock state.
-            let mut marks: Vec<String> = config.config().audio.unsupported().to_vec();
+            let mut marks: Vec<String> = e.persisted_marks().await;
             marks.extend(e.session_marks().await);
             marks.sort();
             marks.dedup();
@@ -1529,33 +1535,46 @@ async fn attach_direction(
                 })
                 .to_string()
                 .into(),
-            ));
+            ))
+            .await;
             Some(e.clone())
         }
-        audio::Attach::Busy => {
+        audio::Attach::Busy(rx) => {
+            *ctrl_rx = Some(rx);
             _ = socket.send(busy_ctrl()).await;
             Some(e.clone())
         }
         audio::Attach::Retryable(msg) => {
-            _ = socket.send(error_ctrl(&msg)).await;
+            _ = socket.send(error_ctrl(&msg, Some(direction))).await;
             Some(e.clone())
         }
         audio::Attach::Unsupported => {
             _ = socket
-                .send(error_ctrl(&format!("{} unsupported", direction.name())))
+                .send(error_ctrl(
+                    &format!("{} unsupported", direction.name()),
+                    Some(direction),
+                ))
                 .await;
             Some(e.clone())
         }
+        audio::Attach::Unserved(msg) => {
+            // Direction-scoped denial on a live session: error only.
+            // Closing here would kill the consumer's valid hold on
+            // the other direction.
+            _ = socket.send(error_ctrl(&msg, Some(direction))).await;
+            Some(e.clone())
+        }
         audio::Attach::Fault(msg) => {
-            _ = socket.send(error_ctrl(&msg)).await;
+            _ = socket.send(error_ctrl(&msg, Some(direction))).await;
             _ = socket.send(close_frame(1000)).await;
             None
         }
         audio::Attach::Full => {
-            _ = drop_tx.send(audio::ConsumerDrop::Error(
-                "consumer bound".to_owned(),
-                1008,
-            ));
+            // Terminal attach outcomes must be written here: the
+            // caller breaks immediately on None, so deferring these
+            // frames through drop_tx would strand them unsent.
+            _ = socket.send(error_ctrl("consumer bound", None)).await;
+            _ = socket.send(close_frame(1008)).await;
             None
         }
     }
@@ -1578,12 +1597,16 @@ fn busy_ctrl() -> axum::extract::ws::Message {
     )
 }
 
-/// `{"type":"error","message":..}` outbound ctrl.
-fn error_ctrl(message: &str) -> axum::extract::ws::Message {
-    axum::extract::ws::Message::Text(
-        serde_json::json!({"type": "error", "message": message})
-            .to_string()
-            .into(),
-    )
+/// `{"type":"error","message":..}` outbound ctrl. Direction-scoped
+/// errors carry additive `direction`; fatal/session-wide errors omit it.
+fn error_ctrl(
+    message: &str,
+    direction: Option<audio::Direction>,
+) -> axum::extract::ws::Message {
+    let mut v = serde_json::json!({"type": "error", "message": message});
+    if let Some(d) = direction {
+        v["direction"] = serde_json::json!(d.name());
+    }
+    axum::extract::ws::Message::Text(v.to_string().into())
 }
 // SPDX-SnippetEnd

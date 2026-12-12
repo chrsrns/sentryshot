@@ -6,20 +6,56 @@
 	// from `caps` ctrl frames disable listen/talk; a `talkBusy` server
 	// state means another session holds the talk lock.
 	import { newApiClient } from "../lib/api/client";
-	import { uiDataStore } from "../lib/state/stores.svelte";
-	import { onDestroy } from "svelte";
+	import { uiDataStore, monitorsStore } from "../lib/state/stores.svelte";
+	import { onDestroy, untrack } from "svelte";
 
-	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } = $props();
+	let { monitorId, disabled = false }: { monitorId: string; disabled?: boolean } =
+		$props();
 	const client = newApiClient(uiDataStore.data?.csrfToken ?? "");
 
 	let listening = $state(false);
 	let talking = $state(false);
-	let micGain = $state(100);
+	let capturePending = $state(false);
+	let captureEpoch = 0;
+	let micGain = $state(1);
 	let error = $state<string | undefined>(undefined);
-	let marks = $state<Set<string>>(new Set());
+	let marks = $state<Set<string>>(
+		new Set(
+			monitorsStore.monitors[untrack(() => monitorId)]?.audio?.unsupported ?? [],
+		),
+	);
 	let talkBusy = $state(false);
 
+	function clampGain(value: unknown): number {
+		const n = Number(value);
+		if (!Number.isFinite(n)) return 1;
+		return Math.min(4, Math.max(0.25, n));
+	}
+
+	function gainKey(): string {
+		return `audioGain-${monitorId}`;
+	}
+
+	function loadGain(): number {
+		const stored = localStorage.getItem(gainKey());
+		if (stored === null) return 1;
+		return clampGain(stored);
+	}
+
+	$effect(() => {
+		micGain = loadGain();
+	});
+
+	function gainInput(ev: Event) {
+		micGain = clampGain((ev.currentTarget as HTMLInputElement).value);
+		localStorage.setItem(gainKey(), String(micGain));
+	}
+
 	let ws: WebSocket | undefined;
+	let wsPromise: Promise<WebSocket | undefined> | undefined;
+	let talkStarting = false;
+	let talkEpoch = 0;
+	let talkPointerId: number | undefined;
 	let playbackCtx: AudioContext | undefined;
 	let playbackTime = 0;
 	let captureCtx: AudioContext | undefined;
@@ -60,6 +96,7 @@
 			unsupported?: string[];
 			talkFree?: boolean;
 			message?: string;
+			direction?: string;
 		};
 		if (ctrl.type === "caps") {
 			marks = new Set(ctrl.unsupported ?? []);
@@ -69,15 +106,14 @@
 			// PCM as non-owner, so the talking state is a lie without
 			// this unwind.
 			talkBusy = true;
-			talking = false;
-			stopCapture();
+			unwindTalk(true);
 		} else if (ctrl.type === "error") {
 			error = ctrl.message ?? "audio error";
+			if (ctrl.direction === "talk") unwindTalk(true);
 		}
 	}
 
-	async function ensureWs(): Promise<WebSocket | undefined> {
-		if (ws?.readyState === WebSocket.OPEN) return ws;
+	async function openWs(): Promise<WebSocket | undefined> {
 		const res = await client
 			.postJson<{ token?: string }>(`api/monitor/audio-session?id=${monitorId}`, {})
 			.catch(() => undefined);
@@ -94,14 +130,18 @@
 			return undefined;
 		}
 		const sock = new WebSocket(wsUrl(res.data.token));
+		ws = sock;
 		sock.binaryType = "arraybuffer";
 		sock.onmessage = onMessage;
 		sock.onerror = () => {
 			error = "audio socket error";
+			talkBusy = false;
 		};
 		sock.onclose = () => {
+			if (ws !== sock) return;
 			listening = false;
 			talking = false;
+			talkBusy = false;
 			stopCapture();
 			ws = undefined;
 		};
@@ -110,8 +150,15 @@
 			sock.addEventListener("error", resolve, { once: true });
 		});
 		if (sock.readyState !== WebSocket.OPEN) return undefined;
-		ws = sock;
 		return sock;
+	}
+
+	function ensureWs(): Promise<WebSocket | undefined> {
+		if (ws?.readyState === WebSocket.OPEN) return Promise.resolve(ws);
+		wsPromise ??= openWs().finally(() => {
+			wsPromise = undefined;
+		});
+		return wsPromise;
 	}
 
 	async function toggleListen() {
@@ -126,38 +173,71 @@
 		listening = true;
 	}
 
-	async function startCapture() {
-		micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-		captureCtx = new AudioContext({ sampleRate: 8000 });
-		const source = captureCtx.createMediaStreamSource(micStream);
-		const rate = captureCtx.sampleRate;
-		const decimation = Math.round(rate / 8000);
-		// ScriptProcessor is deprecated but universally available; an
-		// AudioWorklet needs a separate served asset. Frames on the wire
-		// are always a full 20 ms (160 samples @ 8 kHz).
-		const node = captureCtx.createScriptProcessor(512, 1, 1);
-		let pending = new Int16Array(0);
-		node.onaudioprocess = (ev) => {
-			if (ws?.readyState !== WebSocket.OPEN) return;
-			const input = ev.inputBuffer.getChannelData(0);
-			const merged = new Int16Array(pending.length + Math.floor(input.length / decimation));
-			merged.set(pending);
-			const gain = micGain / 100;
-			for (let i = pending.length; i < merged.length; i++) {
-				const s = Math.max(-1, Math.min(1, input[(i - pending.length) * decimation]! * gain));
-				merged[i] = s < 0 ? s * 32768 : s * 32767;
+	async function startCapture(): Promise<boolean> {
+		micGain = loadGain();
+		const epoch = captureEpoch;
+		capturePending = true;
+		try {
+			let stream: MediaStream;
+			try {
+				stream = await navigator.mediaDevices.getUserMedia({
+					audio: {
+						channelCount: 1,
+						sampleRate: 8000,
+						echoCancellation: true,
+						noiseSuppression: true,
+						autoGainControl: true,
+					},
+				});
+			} catch (e) {
+				if (epoch !== captureEpoch) return false;
+				throw e;
 			}
-			let off = 0;
-			for (; off + 160 <= merged.length; off += 160) {
-				ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+			if (epoch !== captureEpoch) {
+				for (const track of stream.getTracks()) track.stop();
+				return false;
 			}
-			pending = merged.slice(off);
-		};
-		source.connect(node);
-		node.connect(captureCtx.destination);
+			micStream = stream;
+			captureCtx = new AudioContext({ sampleRate: 8000 });
+			const source = captureCtx.createMediaStreamSource(micStream);
+			const rate = captureCtx.sampleRate;
+			const decimation = Math.round(rate / 8000);
+			// ScriptProcessor is deprecated but universally available; an
+			// AudioWorklet needs a separate served asset. Frames on the wire
+			// are always a full 20 ms (160 samples @ 8 kHz).
+			const node = captureCtx.createScriptProcessor(512, 1, 1);
+			let pending = new Int16Array(0);
+			node.onaudioprocess = (ev) => {
+				if (ws?.readyState !== WebSocket.OPEN) return;
+				const input = ev.inputBuffer.getChannelData(0);
+				const merged = new Int16Array(
+					pending.length + Math.floor(input.length / decimation),
+				);
+				merged.set(pending);
+				const gain = micGain;
+				for (let i = pending.length; i < merged.length; i++) {
+					const s = Math.max(
+						-1,
+						Math.min(1, input[(i - pending.length) * decimation]! * gain),
+					);
+					merged[i] = s < 0 ? s * 32768 : s * 32767;
+				}
+				let off = 0;
+				for (; off + 160 <= merged.length; off += 160) {
+					ws.send(merged.buffer.slice(off * 2, (off + 160) * 2));
+				}
+				pending = merged.slice(off);
+			};
+			source.connect(node);
+			node.connect(captureCtx.destination);
+			return true;
+		} finally {
+			capturePending = false;
+		}
 	}
 
 	function stopCapture() {
+		captureEpoch += 1;
 		if (micStream) {
 			for (const track of micStream.getTracks()) track.stop();
 			micStream = undefined;
@@ -168,60 +248,126 @@
 		}
 	}
 
-	async function talkStart() {
+	function unwindTalk(emitEnd: boolean) {
+		if (emitEnd) sendCtrl("talk-end");
+		talkEpoch += 1;
+		stopCapture();
+		talking = false;
+		talkStarting = false;
+		talkPointerId = undefined;
+	}
+
+	async function talkStart(pointerId: number) {
 		error = undefined;
-		if (!(await ensureWs())) return;
-		try {
-			await startCapture();
-		} catch {
-			error = "microphone unavailable";
+		if (!window.isSecureContext || talking || capturePending || talkStarting) return;
+		const attempt = ++talkEpoch;
+		talkStarting = true;
+		talkPointerId = pointerId;
+		const sock = await ensureWs();
+		if (attempt !== talkEpoch) return;
+		talkStarting = false;
+		if (!sock) {
+			talkPointerId = undefined;
 			return;
 		}
 		sendCtrl("talk-start");
 		talking = true;
+		try {
+			if (!(await startCapture())) return;
+		} catch {
+			error = "microphone unavailable";
+			unwindTalk(true);
+		}
 	}
 
-	function talkEnd() {
-		if (!talking) return;
-		sendCtrl("talk-end");
+	function talkEnd(pointerId?: number) {
+		if (!talking && !capturePending && !talkStarting) return;
+		if (
+			pointerId !== undefined &&
+			talkPointerId !== undefined &&
+			pointerId !== talkPointerId
+		) {
+			return;
+		}
+		if (talking) sendCtrl("talk-end");
+		talkEpoch += 1;
 		stopCapture();
 		talking = false;
+		talkStarting = false;
+		talkPointerId = undefined;
+	}
+
+	function blurEnd() {
+		talkEnd();
 	}
 
 	onDestroy(() => {
-		stopCapture();
+		talkEnd();
 		ws?.close();
 		void playbackCtx?.close().catch(() => {});
 	});
 
-	const listenDisabled = $derived(disabled || marks.has("listen"));
-	const talkDisabled = $derived(disabled || marks.has("talk") || talkBusy);
+	const listenMarked = $derived(marks.has("listen"));
+	const talkMarked = $derived(marks.has("talk"));
+	const listenDisabled = $derived(disabled || listenMarked);
+	const talkDisabled = $derived(
+		disabled || talkMarked || talkBusy || !window.isSecureContext,
+	);
+	const listenTitle = $derived(listenMarked ? "unsupported on this camera" : "listen");
+	const talkTitle = $derived(
+		talkMarked
+			? "unsupported on this camera"
+			: talkBusy
+			? "another session is talking"
+			: !window.isSecureContext
+			? "requires a secure context"
+			: "hold to talk",
+	);
 </script>
 
+<svelte:window onblur={blurEnd} />
+
 <div class="audio-row">
-	<button type="button" disabled={listenDisabled} onclick={toggleListen}>
-		{listening ? "stop listening" : "listen"}
-	</button>
-	<button
-		type="button"
-		disabled={talkDisabled}
-		title={talkBusy ? "another session is talking" : undefined}
-		class:talking
-		onpointerdown={(e) => {
-			e.preventDefault();
-			void talkStart();
-		}}
-		onpointerup={talkEnd}
-		onpointerleave={() => {
-			if (talking) talkEnd();
-		}}
-	>
-		hold to talk
-	</button>
+	<span class="audio-control-wrap" data-hint="listen" title={listenTitle}>
+		<button
+			type="button"
+			disabled={listenDisabled}
+			class:ptz-unsupported={listenMarked}
+			onclick={toggleListen}
+		>
+			{listening ? "stop listening" : "listen"}
+		</button>
+	</span>
+	<span class="audio-control-wrap" data-hint="hold to talk" title={talkTitle}>
+		<button
+			type="button"
+			disabled={talkDisabled}
+			class:talking
+			class:ptz-unsupported={talkMarked || talkBusy}
+			onpointerdown={(e) => {
+				if (e.button !== 0) return;
+				e.preventDefault();
+				void talkStart(e.pointerId);
+			}}
+			onpointerup={(e) => talkEnd(e.pointerId)}
+			onpointercancel={(e) => talkEnd(e.pointerId)}
+			onpointerleave={(e) => talkEnd(e.pointerId)}
+		>
+			hold to talk
+		</button>
+	</span>
 	<label>
 		mic gain
-		<input type="range" min="0" max="200" bind:value={micGain} {disabled} />
-		<span class="audio-gain-val">{micGain}%</span>
+		<input
+			type="range"
+			min="0.25"
+			max="4"
+			step="0.05"
+			value={micGain}
+			oninput={gainInput}
+			{disabled}
+		/>
+		<span class="audio-gain-val">×{micGain}</span>
 	</label>
 	{#if error}
 		<span class="audio-error">{error}</span>

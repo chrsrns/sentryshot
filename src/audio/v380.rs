@@ -168,7 +168,7 @@ impl V380Conn {
         pkt[12..16].copy_from_slice(&channel.to_le_bytes());
         self.write_all(&pkt).await?;
         let mut resp = [0_u8; 64];
-        let n = self.read_some(&mut resp).await?;
+        let n = self.read_min(&mut resp, 8).await?;
         if n < 8 || u32::from_le_bytes(resp[0..4].try_into().expect("4B")) != CMD_TALK_RESP {
             return Err(Error::Protocol("bad talk-open reply".into()));
         }
@@ -204,7 +204,7 @@ impl V380Conn {
         pkt[32] = tail;
         self.write_all(&pkt).await?;
         let mut resp = [0_u8; 64];
-        let n = self.read_some(&mut resp).await?;
+        let n = self.read_min(&mut resp, 10).await?;
         if n < 10 || u32::from_le_bytes(resp[0..4].try_into().expect("4B")) != CMD_STREAM_RESP {
             return Err(Error::Protocol(format!(
                 "bad stream-open reply n={n} head={:02x?}",
@@ -280,6 +280,20 @@ impl V380Conn {
             .await
             .map_err(|_| Error::Timeout("v380 read"))?
             .map_err(Error::from)
+    }
+
+    /// Accumulate until `min` bytes arrive or EOF — TCP segmentation
+    /// carries no application-message significance.
+    async fn read_min(&mut self, out: &mut [u8], min: usize) -> Result<usize, Error> {
+        let mut n = 0;
+        while n < min {
+            let r = self.read_some(&mut out[n..]).await?;
+            if r == 0 {
+                break;
+            }
+            n += r;
+        }
+        Ok(n)
     }
 
     pub(crate) async fn write_all(&mut self, data: &[u8]) -> Result<(), Error> {
@@ -534,7 +548,8 @@ pub fn derive_xaddr(main_stream: &str, onvif_addr: &str) -> Option<String> {
 
 /// `chNN` channel index from an RTSP path — the `NN` in `chNN_M`
 /// (V279), `0` on absence ∨ parse-fail. The last `ch<digits>`
-/// run wins; feeds `301`@8, `377`@12, ∀ `8449`/`180` fields.
+/// run wins; feeds `301`@8, `377`@12, the `8449` keepalive field.
+/// `180` talk headers carry no channel field.
 #[must_use]
 pub fn channel_from_path(path: &str) -> u32 {
     let mut found = 0_u32;
@@ -575,12 +590,16 @@ pub async fn derive_device_id(
     creds: Option<(&str, &str)>,
     timeout: Duration,
 ) -> Option<u32> {
+    // The budget covers the WHOLE auth ladder — a bare/401 leg plus
+    // retry share one deadline rather than drawing fresh timeouts
+    // per leg.
+    let deadline = std::time::Instant::now() + timeout;
     let (text, status) = soap
-        .soap_call(
+        .soap_call_deadline(
             xaddr,
             r#"<tds:GetDeviceInformation xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>"#,
             creds,
-            timeout,
+            deadline,
         )
         .await
         .ok()?;
@@ -940,6 +959,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn talk_open_accepts_fragmented_reply() {
+        let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("127.0.0.1:{}", lis.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (mut s, _) = lis.accept().await.unwrap();
+            let mut got = vec![0_u8; 85];
+            s.read_exact(&mut got).await.unwrap();
+            let mut resp = [0_u8; 16];
+            resp[0..4].copy_from_slice(&CMD_TALK_RESP.to_le_bytes());
+            resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
+            s.write_all(&resp[..4]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            s.write_all(&resp[4..]).await.unwrap();
+        });
+        let mut conn = test_conn(&host).await;
+        assert_eq!(conn.talk_open(1, 2, 0).await.unwrap(), 1001);
+    }
+
+    #[tokio::test]
+    async fn stream_open_accepts_fragmented_reply() {
+        let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let host = format!("127.0.0.1:{}", lis.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            let (mut s, _) = lis.accept().await.unwrap();
+            let mut got = vec![0_u8; 256];
+            s.read_exact(&mut got).await.unwrap();
+            let mut resp = [0_u8; 32];
+            resp[0..4].copy_from_slice(&CMD_STREAM_RESP.to_le_bytes());
+            resp[4..8].copy_from_slice(&1001_i32.to_le_bytes());
+            resp[8..10].copy_from_slice(&20_u16.to_le_bytes());
+            s.write_all(&resp[..5]).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            s.write_all(&resp[5..]).await.unwrap();
+        });
+        let mut conn = test_conn(&host).await;
+        assert_eq!(conn.stream_open(1, 2, 0, 3).await.unwrap(), (1001, 20));
+    }
+
+    #[tokio::test]
     async fn stream_open_v32_uses_comms_21() {
         let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let host = format!("127.0.0.1:{}", lis.local_addr().unwrap().port());
@@ -1272,6 +1330,51 @@ mod tests {
             s.write_all(resp.as_bytes()).await.unwrap();
         });
         format!("http://127.0.0.1:{port}/onvif/device_service")
+    }
+
+    /// The derivation budget is shared across the whole auth
+    /// ladder — a slow bare leg plus a hanging WSSE retry must not
+    /// each draw a fresh timeout.
+    #[tokio::test]
+    async fn derive_device_id_shares_budget_across_auth_retry() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = lis.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            // Leg 1: slow 401 digest challenge.
+            let (mut s, _) = lis.accept().await.unwrap();
+            let mut buf = vec![0_u8; 8192];
+            _ = s.read(&mut buf).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            s.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Digest realm=\"cam\", nonce=\"n1\", qop=\"auth\"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            // Leg 2: hang well past the shared budget.
+            let (mut s2, _) = lis.accept().await.unwrap();
+            let mut buf2 = vec![0_u8; 8192];
+            _ = s2.read(&mut buf2).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            s2.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .ok();
+        });
+        let xaddr = format!("http://127.0.0.1:{port}/onvif/device_service");
+        let soap = onvif::SoapClient::new();
+        let start = tokio::time::Instant::now();
+        _ = derive_device_id(
+            &soap,
+            &xaddr,
+            Some(("admin", "pw")),
+            Duration::from_millis(1200),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(1700),
+            "shared budget must cap the whole ladder, elapsed {elapsed:?}"
+        );
     }
 
     #[tokio::test]

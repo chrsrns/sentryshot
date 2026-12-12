@@ -1836,4 +1836,44 @@ mod tests {
             .unwrap();
         stop_manager(token, tracker).await;
     }
+
+    /// Characterizes the narrowed resurrection race: a writer using a
+    /// pre-unmark snapshot can union the removed mark back in. This
+    /// test documents current behavior; it is not a backend fix.
+    #[tokio::test]
+    async fn audio_unmark_then_stale_save_resurrects_mark_characterized() {
+        let (token, tracker, _temp_dir, _config_dir, manager) = new_test_manager().await;
+        let base = || {
+            json!({
+                "id": "cam", "name": "cam", "enable": false,
+                "source": "rtsp",
+                "sourcertsp": {"protocol": "tcp", "mainStream": "rtsp://x1"},
+                "alwaysRecord": false, "videoLength": 0.0,
+                "audio": {"enable": true, "unsupported": ["talk", "listen"]},
+            })
+        };
+        manager
+            .monitor_set(serde_json::from_value(base()).unwrap(), MonitorExpectation::None)
+            .await
+            .unwrap()
+            .unwrap();
+        let id = m_id("cam");
+        let stale_snapshot: MonitorConfig = serde_json::from_value(base()).unwrap();
+        manager
+            .monitor_unmark_audio(id.clone(), vec!["talk".to_owned()])
+            .await
+            .unwrap()
+            .unwrap();
+        let unmarked = manager.monitor_config(id.clone()).await.unwrap().unwrap();
+        assert_eq!(unmarked.config().audio.unsupported(), &["listen"]);
+
+        manager
+            .monitor_set(stale_snapshot, MonitorExpectation::Update)
+            .await
+            .unwrap()
+            .unwrap();
+        let got = manager.monitor_config(id).await.unwrap().unwrap();
+        assert_eq!(got.config().audio.unsupported(), &["listen", "talk"]);
+        stop_manager(token, tracker).await;
+    }
 }

@@ -53,6 +53,12 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 // recurse. Keys absent on either side compare against undefined.
 export function computeDirtyPaths(base: unknown, form: unknown, prefix: Path = []): Path[] {
 	if (deepEqual(base, form)) return [];
+	// A form-created plain object diffs leaf-by-leaf even when the
+	// loaded base lacked that subtree — treating it as one leaf would
+	// wholesale-replace fresh server keys the form never knew about.
+	if (!isPlainObject(base) && isPlainObject(form)) {
+		return computeDirtyPaths({}, form, prefix);
+	}
 	// Diverged non-object pair (or object-vs-nonobject) = leaf difference.
 	if (!isPlainObject(base) || !isPlainObject(form)) {
 		return isExcluded(prefix) ? [] : [prefix];
@@ -65,7 +71,9 @@ export function computeDirtyPaths(base: unknown, form: unknown, prefix: Path = [
 		const b = base[key];
 		const f = form[key];
 		if (deepEqual(b, f)) continue;
-		if (isPlainObject(b) && isPlainObject(f)) {
+		if (!isPlainObject(b) && isPlainObject(f)) {
+			out.push(...computeDirtyPaths({}, f, path));
+		} else if (isPlainObject(b) && isPlainObject(f)) {
 			out.push(...computeDirtyPaths(b, f, path));
 		} else {
 			out.push(path);

@@ -192,3 +192,103 @@ describe("saveMonitor", () => {
 		expect(String(putCall?.[0])).toContain("expect=update");
 	});
 });
+
+function clientCapturingPut(freshMonitor: object) {
+	const putBodies: Record<string, unknown>[] = [];
+	const fetchMock = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+		const method = init?.method ?? "get";
+		if (url.includes("api/monitors") && method === "get") {
+			return Promise.resolve(
+				new Response(JSON.stringify({ m1: freshMonitor }), { status: 200 }),
+			);
+		}
+		if (method === "put" && url.includes("api/monitor")) {
+			putBodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+			return Promise.resolve(new Response("", { status: 200 }));
+		}
+		return Promise.resolve(new Response("", { status: 200 }));
+	});
+	vi.stubGlobal("fetch", fetchMock);
+	return { client: newApiClient("t"), putBodies };
+}
+
+describe("audio config key roundtrip", () => {
+	it("routine save preserves v380 audio keys from fresh base", async () => {
+		const fresh = structuredClone(base) as Record<string, any>;
+		fresh.audio = {
+			enable: false,
+			unsupported: [],
+			v380DeviceId: "dev-1",
+			v380User: "operator",
+			futureAudioKey: { nested: true },
+		};
+		const loaded = structuredClone(fresh);
+		const form = structuredClone(loaded);
+		form.name = "edited";
+		const { client, putBodies } = clientCapturingPut(fresh);
+		const outcome = await saveMonitor(client, "m1", form, loaded);
+		expect(outcome).toEqual({ type: "saved" });
+		expect(putBodies).toHaveLength(1);
+		expect(putBodies[0]!.audio).toMatchObject({
+			enable: false,
+			v380DeviceId: "dev-1",
+			v380User: "operator",
+			futureAudioKey: { nested: true },
+		});
+	});
+
+	it("form-created audio section diffs leaf by leaf against absent base", async () => {
+		const loaded = structuredClone(base) as Record<string, any>;
+		delete loaded.audio;
+		const form = structuredClone(loaded);
+		form.audio = { enable: true };
+		const fresh = structuredClone(loaded);
+		fresh.audio = {
+			enable: false,
+			unsupported: [],
+			v380DeviceId: "dev-1",
+			v380User: "operator",
+			futureAudioKey: { nested: true },
+		};
+		const { client, putBodies } = clientCapturingPut(fresh);
+		const outcome = await saveMonitor(client, "m1", form, loaded);
+		expect(outcome).toEqual({ type: "saved" });
+		expect(putBodies).toHaveLength(1);
+		expect(putBodies[0]!.audio).toMatchObject({
+			enable: true,
+			v380DeviceId: "dev-1",
+			v380User: "operator",
+			futureAudioKey: { nested: true },
+		});
+	});
+
+	it("server-managed audio unsupported always comes from fresh base", async () => {
+		const loaded = structuredClone(base) as Record<string, any>;
+		loaded.audio = { enable: false, unsupported: [] };
+		const form = structuredClone(loaded);
+		form.audio.unsupported = ["talk", "listen"];
+		form.name = "edited";
+		const fresh = structuredClone(loaded);
+		fresh.audio.unsupported = ["listen"];
+		const { client, putBodies } = clientCapturingPut(fresh);
+		const outcome = await saveMonitor(client, "m1", form, loaded);
+		expect(outcome).toEqual({ type: "saved" });
+		expect(putBodies).toHaveLength(1);
+		expect((putBodies[0]!.audio as { unsupported?: unknown }).unsupported).toEqual(["listen"]);
+	});
+
+	it("routine save never overlays stale audio unsupported marks", async () => {
+		const loaded = structuredClone(base) as Record<string, any>;
+		loaded.audio = { enable: false, unsupported: [] };
+		const form = structuredClone(loaded);
+		form.audio.unsupported = ["talk"];
+		form.name = "edited";
+		const fresh = structuredClone(loaded);
+		fresh.audio.unsupported = [];
+		const { client, putBodies } = clientCapturingPut(fresh);
+		const outcome = await saveMonitor(client, "m1", form, loaded);
+		expect(outcome).toEqual({ type: "saved" });
+		expect(putBodies).toHaveLength(1);
+		expect((putBodies[0]!.audio as { unsupported?: unknown }).unsupported).toEqual([]);
+	});
+});

@@ -655,8 +655,8 @@ mod ptz {
 #[cfg(test)]
 mod audio_tests {
     use crate::{
-        AudioRouteState, MonitorIdQuery, audio_session_handler, busy_ctrl, close_frame,
-        origin_matches_host,
+        AudioRouteState, MonitorIdQuery, audio_session_handler, audio_ws_handler, busy_ctrl,
+        close_frame, error_ctrl, origin_matches_host,
     };
     use async_trait::async_trait;
     use axum::extract::{Query, State};
@@ -804,6 +804,358 @@ mod audio_tests {
             }),
             saved,
         )
+    }
+
+    struct TestSession {
+        caps: audio::AudioCaps,
+        pcm: bool,
+    }
+
+    #[async_trait]
+    impl audio::AudioSession for TestSession {
+        fn caps(&self) -> audio::AudioCaps {
+            self.caps
+        }
+        fn marks(&self) -> Vec<(audio::Direction, audio::FaultClass)> {
+            Vec::new()
+        }
+        async fn recv(&self) -> Option<audio::PcmChunk> {
+            if self.pcm {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                return Some(vec![0_i16; 160]);
+            }
+            std::future::pending().await
+        }
+        async fn talk(&self, _pcm: &[i16]) -> Result<(), audio::Error> {
+            Ok(())
+        }
+        async fn close(&self) {}
+        async fn wait_dead(&self) {
+            std::future::pending().await
+        }
+    }
+
+    struct TestClient {
+        caps: audio::AudioCaps,
+        pcm: bool,
+    }
+
+    impl Default for TestClient {
+        fn default() -> Self {
+            Self {
+                caps: audio::AudioCaps {
+                    listen: true,
+                    talk: true,
+                },
+                pcm: false,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl audio::AudioClient for TestClient {
+        async fn open(
+            &self,
+            _want_talk: bool,
+        ) -> Result<std::sync::Arc<dyn audio::AudioSession>, audio::Error> {
+            Ok(std::sync::Arc::new(TestSession {
+                caps: self.caps,
+                pcm: self.pcm,
+            }))
+        }
+    }
+
+    /// Ninth websocket consumer receives the explicit error + 1008
+    /// close promised by the excess-consumer policy before the socket
+    /// terminates.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn excess_consumer_ws_receives_error_then_1008() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::{
+            client::IntoClientRequest,
+            Message as WsMessage,
+        };
+
+        let service = Arc::new(audio::AudioService::new(
+            Arc::new(|_url, _alt, _cfg| Arc::new(TestClient::default())),
+            Arc::new(|_id: MonitorId, _marks: Vec<String>| Box::pin(async move {})),
+            Arc::new(|_id: MonitorId, _names: Vec<String>| Box::pin(async move {})),
+        ));
+        let saved: SavedConfigs = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(AudioRouteState {
+            monitors: Arc::new(StubManager {
+                config: Mutex::new(Some(monitor_config_audio(true, &[]))),
+                saved,
+            }),
+            service: service.clone(),
+        });
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(audio_ws_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        async fn connect_ws(
+            addr: std::net::SocketAddr,
+            service: Arc<audio::AudioService>,
+        ) -> tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        > {
+            let monitor: MonitorId = "m1".to_owned().try_into().unwrap();
+            let token = service.mint_token(monitor).await;
+            let mut req = format!("ws://{addr}/?token={token}")
+                .into_client_request()
+                .unwrap();
+            req.headers_mut().insert(
+                "Origin",
+                tokio_tungstenite::tungstenite::http::HeaderValue::from_str(
+                    &format!("http://{addr}"),
+                )
+                .unwrap(),
+            );
+            let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+            ws
+        }
+
+        let mut held = Vec::new();
+        for _ in 0..8 {
+            let mut ws = connect_ws(addr, service.clone()).await;
+            ws.send(WsMessage::Text(r#"{"type":"listen"}"#.into()))
+                .await
+                .unwrap();
+            let first = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+                .await
+                .expect("first attach caps")
+                .expect("socket open")
+                .expect("frame");
+            assert!(
+                matches!(first, WsMessage::Text(ref t) if t.contains(r#""type":"caps"#)),
+                "first consumer attach must grant: {first:?}"
+            );
+            held.push(ws);
+        }
+
+        let mut ninth = connect_ws(addr, service).await;
+        ninth
+            .send(WsMessage::Text(r#"{"type":"listen"}"#.into()))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut saw_error = false;
+        let mut close_code = None;
+        while tokio::time::Instant::now() < deadline && close_code.is_none() {
+            let Ok(Some(frame)) = tokio::time::timeout_at(deadline, ninth.next()).await else {
+                break;
+            };
+            let Ok(frame) = frame else {
+                break;
+            };
+            match frame {
+                WsMessage::Text(text) => {
+                    saw_error |= text.contains("consumer bound");
+                }
+                WsMessage::Close(frame) => {
+                    close_code = frame.map(|f| u16::from(f.code));
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_error, "excess consumer must receive explicit error");
+        assert_eq!(close_code, Some(1008));
+        drop(held);
+    }
+
+    /// Shared ws-route harness builder for the integration tests.
+    async fn ws_route(
+        client_caps: audio::AudioCaps,
+        pcm: bool,
+    ) -> (
+        std::net::SocketAddr,
+        Arc<audio::AudioService>,
+    ) {
+        ws_route_marks(client_caps, pcm, &[]).await
+    }
+
+    async fn ws_route_marks(
+        client_caps: audio::AudioCaps,
+        pcm: bool,
+        marks: &[&str],
+    ) -> (
+        std::net::SocketAddr,
+        Arc<audio::AudioService>,
+    ) {
+        let service = Arc::new(audio::AudioService::new(
+            Arc::new(move |_url, _alt, _cfg| {
+                Arc::new(TestClient {
+                    caps: client_caps,
+                    pcm,
+                })
+            }),
+            Arc::new(|_id: MonitorId, _marks: Vec<String>| Box::pin(async move {})),
+            Arc::new(|_id: MonitorId, _names: Vec<String>| Box::pin(async move {})),
+        ));
+        let state = Arc::new(AudioRouteState {
+            monitors: Arc::new(StubManager {
+                config: Mutex::new(Some(monitor_config_audio(true, marks))),
+                saved: Arc::new(Mutex::new(Vec::new())),
+            }),
+            service: service.clone(),
+        });
+        let app = axum::Router::new()
+            .route("/", axum::routing::get(audio_ws_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, service)
+    }
+
+    async fn connect_ws(
+        addr: std::net::SocketAddr,
+        service: Arc<audio::AudioService>,
+    ) -> tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    > {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let monitor: MonitorId = "m1".to_owned().try_into().unwrap();
+        let token = service.mint_token(monitor).await;
+        let mut req = format!("ws://{addr}/?token={token}")
+            .into_client_request()
+            .unwrap();
+        req.headers_mut().insert(
+            "Origin",
+            tokio_tungstenite::tungstenite::http::HeaderValue::from_str(
+                &format!("http://{addr}"),
+            )
+            .unwrap(),
+        );
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        ws
+    }
+
+    /// A direction the live session never negotiated must produce a
+    /// direction-scoped error only — closing the websocket would kill
+    /// the consumer's valid hold on the other direction.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unserved_direction_attach_errors_without_close() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let (addr, service) = ws_route(
+            audio::AudioCaps {
+                listen: false,
+                talk: true,
+            },
+            false,
+        )
+        .await;
+        let mut ws = connect_ws(addr, service).await;
+        ws.send(WsMessage::Text(r#"{"type":"talk-start"}"#.into()))
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+            .await
+            .expect("talk grant caps")
+            .expect("socket open")
+            .expect("frame");
+        assert!(
+            matches!(first, WsMessage::Text(ref t) if t.contains(r#""type":"caps"#)),
+            "talk attach must grant: {first:?}"
+        );
+        ws.send(WsMessage::Text(r#"{"type":"listen"}"#.into()))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(700);
+        let mut saw_error = false;
+        let mut close_code = None;
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Some(frame)) = tokio::time::timeout_at(deadline, ws.next()).await else {
+                break;
+            };
+            let Ok(frame) = frame else {
+                close_code = Some(0_u16);
+                break;
+            };
+            match frame {
+                WsMessage::Text(text) => {
+                    saw_error |= text.contains("unavailable") || text.contains("error");
+                }
+                WsMessage::Close(frame) => {
+                    close_code = Some(frame.map_or(0_u16, |f| u16::from(f.code)));
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_error, "unserved listen must yield error ctrl");
+        assert_eq!(
+            close_code, None,
+            "unserved direction on a live session must not close the socket"
+        );
+    }
+
+    /// Camera PCM is listen-direction media: a consumer whose
+    /// listen attach is denied must never receive binary PCM just
+    /// because it holds talk interest.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn denied_listen_never_installs_pcm_forwarding() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+        let (addr, service) = ws_route_marks(
+            audio::AudioCaps {
+                listen: true,
+                talk: true,
+            },
+            true,
+            &["listen"],
+        )
+        .await;
+        let mut ws = connect_ws(addr, service).await;
+        ws.send(WsMessage::Text(r#"{"type":"talk-start"}"#.into()))
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(std::time::Duration::from_secs(2), ws.next())
+            .await
+            .expect("talk grant caps")
+            .expect("socket open")
+            .expect("frame");
+        assert!(
+            matches!(first, WsMessage::Text(ref t) if t.contains(r#""type":"caps"#)),
+            "talk attach must grant: {first:?}"
+        );
+        // Denied listen — the persisted mark errors the ctrl. The
+        // denial must not install PCM forwarding for the talk hold.
+        ws.send(WsMessage::Text(r#"{"type":"listen"}"#.into()))
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(400);
+        let mut saw_error = false;
+        let mut binary_after_denial = false;
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Some(frame)) = tokio::time::timeout_at(deadline, ws.next()).await else {
+                break;
+            };
+            let Ok(frame) = frame else { break };
+            match frame {
+                WsMessage::Text(text) => {
+                    saw_error |= text.contains("error");
+                }
+                WsMessage::Binary(_) => {
+                    binary_after_denial = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_error, "denied listen must yield error ctrl");
+        assert!(
+            !binary_after_denial,
+            "a listen-denied consumer must not receive camera PCM"
+        );
     }
 
     #[tokio::test]
@@ -1115,6 +1467,19 @@ mod audio_tests {
         let v: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(v["type"], "busy");
         assert_eq!(v["command"], "talk-start");
+    }
+
+    #[test]
+    fn error_ctrl_carries_direction() {
+        let axum::extract::ws::Message::Text(text) =
+            error_ctrl("claim lost", Some(audio::Direction::Talk))
+        else {
+            panic!("error must be a text ctrl");
+        };
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v["type"], "error");
+        assert_eq!(v["message"], "claim lost");
+        assert_eq!(v["direction"], "talk");
     }
 
     #[test]
