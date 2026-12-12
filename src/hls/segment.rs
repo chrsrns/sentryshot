@@ -174,12 +174,10 @@ impl SegmentFinalized {
 
 #[async_trait]
 impl SegmentImpl for SegmentFinalized {
-    #[must_use]
     fn id(&self) -> u64 {
         self.id
     }
 
-    #[must_use]
     fn muxer_id(&self) -> u16 {
         self.muxer_id
     }
@@ -188,12 +186,10 @@ impl SegmentImpl for SegmentFinalized {
         Box::new(self.parts.iter().flat_map(|v| v.video_samples.iter()))
     }
 
-    #[must_use]
     fn duration(&self) -> DurationH264 {
         self.duration
     }
 
-    #[must_use]
     fn start_time(&self) -> UnixH264 {
         self.start_time
     }

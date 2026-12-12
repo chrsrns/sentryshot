@@ -56,7 +56,6 @@ impl MonitorSource {
 
 #[async_trait]
 impl Source for MonitorSource {
-    #[must_use]
     fn stream_type(&self) -> &StreamType {
         &self.stream_type
     }

@@ -10,4 +10,5 @@ mod templater;
 pub use minify::minify;
 pub use serve_content::serve_mp4_content;
 pub use templater::Templater;
+#[cfg(test)]
 pub(crate) use templater::escape_ui_data_json;

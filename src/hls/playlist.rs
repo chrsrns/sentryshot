@@ -126,7 +126,7 @@ impl Playlist {
         Self { muxer_id, state }
     }
 
-    async fn get_state_lock(&self) -> Option<MutexGuard<PlaylistState>> {
+    async fn get_state_lock(&self) -> Option<MutexGuard<'_, PlaylistState>> {
         let state = self.state.lock().await;
         // State cannot be used after being cancelled.
         if state.is_cancelled {

@@ -749,7 +749,7 @@ impl ChunkDecoder {
     async fn decode_lazy(
         &mut self,
         index: usize,
-    ) -> Result<(LazyDbEntry<BufSeekReader<File>>, u32), DecodeError> {
+    ) -> Result<(LazyDbEntry<'_, BufSeekReader<File>>, u32), DecodeError> {
         use DecodeError::*;
         let index = u64::try_from(index)?;
         let data_size_u64 = u64::try_from(DATA_SIZE)?;

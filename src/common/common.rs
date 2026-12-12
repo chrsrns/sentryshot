@@ -748,10 +748,14 @@ pub type Segment = Arc<dyn SegmentImpl + Send + Sync>;
 
 #[async_trait]
 pub trait SegmentImpl {
+    #[must_use]
     fn id(&self) -> u64;
+    #[must_use]
     fn muxer_id(&self) -> u16;
     fn frames(&self) -> Box<dyn Iterator<Item = &VideoSample> + Send + '_>;
+    #[must_use]
     fn duration(&self) -> DurationH264;
+    #[must_use]
     fn start_time(&self) -> UnixH264;
 }
 
