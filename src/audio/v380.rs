@@ -590,12 +590,16 @@ pub async fn derive_device_id(
     creds: Option<(&str, &str)>,
     timeout: Duration,
 ) -> Option<u32> {
+    // The budget covers the WHOLE auth ladder — a bare/401 leg plus
+    // retry share one deadline rather than drawing fresh timeouts
+    // per leg.
+    let deadline = std::time::Instant::now() + timeout;
     let (text, status) = soap
-        .soap_call(
+        .soap_call_deadline(
             xaddr,
             r#"<tds:GetDeviceInformation xmlns:tds="http://www.onvif.org/ver10/device/wsdl"/>"#,
             creds,
-            timeout,
+            deadline,
         )
         .await
         .ok()?;
@@ -1326,6 +1330,51 @@ mod tests {
             s.write_all(resp.as_bytes()).await.unwrap();
         });
         format!("http://127.0.0.1:{port}/onvif/device_service")
+    }
+
+    /// The derivation budget is shared across the whole auth
+    /// ladder — a slow bare leg plus a hanging WSSE retry must not
+    /// each draw a fresh timeout.
+    #[tokio::test]
+    async fn derive_device_id_shares_budget_across_auth_retry() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let lis = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = lis.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            // Leg 1: slow 401 digest challenge.
+            let (mut s, _) = lis.accept().await.unwrap();
+            let mut buf = vec![0_u8; 8192];
+            _ = s.read(&mut buf).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(900)).await;
+            s.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nwww-authenticate: Digest realm=\"cam\", nonce=\"n1\", qop=\"auth\"\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+            // Leg 2: hang well past the shared budget.
+            let (mut s2, _) = lis.accept().await.unwrap();
+            let mut buf2 = vec![0_u8; 8192];
+            _ = s2.read(&mut buf2).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            s2.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n")
+                .await
+                .ok();
+        });
+        let xaddr = format!("http://127.0.0.1:{port}/onvif/device_service");
+        let soap = onvif::SoapClient::new();
+        let start = tokio::time::Instant::now();
+        _ = derive_device_id(
+            &soap,
+            &xaddr,
+            Some(("admin", "pw")),
+            Duration::from_millis(1200),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(1700),
+            "shared budget must cap the whole ladder, elapsed {elapsed:?}"
+        );
     }
 
     #[tokio::test]
