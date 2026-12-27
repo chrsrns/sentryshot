@@ -829,6 +829,7 @@ describe("feed", () => {
 		});
 		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
 		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+		const consoleInfo = jest.spyOn(console, "info").mockImplementation(() => {});
 
 		const feed = newSlowPollStream(
 			{
@@ -840,6 +841,8 @@ describe("feed", () => {
 			},
 			false,
 			[],
+			0,
+			true,
 		);
 		await jest.advanceTimersByTimeAsync(0);
 		const $video = feed.elem.querySelector("video");
@@ -847,8 +850,11 @@ describe("feed", () => {
 		// @ts-ignore
 		$video.ontimeupdate();
 		await jest.advanceTimersByTimeAsync(24000);
+		const pre = feed.elem.querySelector("pre");
+		expect(pre && pre.textContent).toContain("restarts=2");
 		feed.destroy();
 		cleanupFakeMse(consoleError, consoleWarn);
+		consoleInfo.mockRestore();
 
 		const startSessions = fetches.filter((u) => u.includes("start-session"));
 		expect(startSessions[0]).toContain("sub-stream=false");
@@ -858,6 +864,79 @@ describe("feed", () => {
 		const badge = feed.elem.querySelector(".player-overlay-codec");
 		expect(badge && badge.textContent).toBe("avc1");
 		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("firstFrame uses first timeupdate even before append completes", async () => {
+		jest.useFakeTimers();
+		let playCalls = 0;
+		const fetches = [];
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			playCalls += 1;
+			if (playCalls === 1) {
+				return Promise.resolve({
+					status: 200,
+					arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		/** @type {(() => void) | undefined} */
+		let pendingUpdateEnd;
+		// @ts-ignore
+		function FakeMediaSource() {}
+		FakeMediaSource.isTypeSupported = () => true;
+		FakeMediaSource.prototype.addEventListener = (type, fn) => {
+			if (type === "sourceopen") fn();
+		};
+		FakeMediaSource.prototype.addSourceBuffer = () => ({
+			buffered: { length: 0 },
+			addEventListener(type, fn) {
+				if (type === "updateend") pendingUpdateEnd = fn;
+			},
+			appendBuffer() {},
+			remove() {},
+		});
+		window.MediaSource = FakeMediaSource;
+		// @ts-ignore
+		URL.createObjectURL = () => "blob:x";
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+		const consoleInfo = jest.spyOn(console, "info").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, [], 0, true);
+		await jest.advanceTimersByTimeAsync(1000);
+		const $video = feed.elem.querySelector("video");
+		// First timeupdate arrives before append completes.
+		// @ts-ignore
+		$video.ontimeupdate();
+		expect(pendingUpdateEnd).toBeDefined();
+		if (pendingUpdateEnd !== undefined) {
+			pendingUpdateEnd();
+		}
+		await jest.advanceTimersByTimeAsync(1000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		await jest.advanceTimersByTimeAsync(0);
+		expect(consoleInfo).toHaveBeenCalledWith(
+			expect.stringContaining("firstFrame=1000ms"),
+		);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+		consoleInfo.mockRestore();
 	});
 
 	test("badge element is created on switch and removed on revert without main codec", async () => {

@@ -442,6 +442,7 @@ async function newStream(
 		const t0 = performance.now();
 		let tFirstResponse = -1;
 		let tFirstAppend = -1;
+		let firstTimeUpdateAt = -1;
 		let startupLogged = false;
 		let hasPresentedFrame = false;
 		let lastTimeUpdateAt = 0;
@@ -534,7 +535,9 @@ async function newStream(
 		// is pointless.
 		if (!SourceApi.isTypeSupported(mimeCodec)) {
 			if (didSwitch) {
+				nRestartCount += 1;
 				revertToMain();
+				refreshOverlayStats();
 				return;
 			}
 			fatalError = new Error(`codec unsupported by this browser: ${codecs}`);
@@ -566,6 +569,20 @@ async function newStream(
 
 		const sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
 
+		const logStartup = () => {
+			if (startupLogged || tFirstAppend < 0 || firstTimeUpdateAt < 0) {
+				return;
+			}
+			startupLogged = true;
+			startupStats = `fetch=${Math.round(tFirstResponse - t0)}ms append=${Math.round(tFirstAppend - tFirstResponse)}ms firstFrame=${Math.round(firstTimeUpdateAt - t0)}ms`;
+			if (debugOverlay.enabled()) {
+				console.info(
+					`stream ${monitorId}: ${startupStats} (stall restarts: ${nRestartCount})`,
+				);
+				refreshOverlayStats();
+			}
+		};
+
 		$video.ontimeupdate = () => {
 			if (
 				!hasPresentedFrame &&
@@ -575,17 +592,11 @@ async function newStream(
 				startupTooSlow = true;
 			}
 			hasPresentedFrame = true;
-			lastTimeUpdateAt = performance.now();
-			if (!startupLogged && tFirstAppend >= 0) {
-				startupLogged = true;
-				const now = performance.now();
-				startupStats = `fetch=${Math.round(tFirstResponse - t0)}ms append=${Math.round(tFirstAppend - tFirstResponse)}ms firstFrame=${Math.round(now - t0)}ms`;
-				if (debugOverlay.enabled()) {
-					console.info(
-						`stream ${monitorId}: ${startupStats} (stall restarts: ${nRestartCount})`,
-					);
-				}
+			if (firstTimeUpdateAt < 0) {
+				firstTimeUpdateAt = performance.now();
 			}
+			lastTimeUpdateAt = performance.now();
+			logStartup();
 			if (debugOverlay.enabled()) {
 				const currentTimeMs = $video.currentTime * 1000;
 				const delayMs = Date.now() - (startTimeMs + currentTimeMs);
@@ -646,6 +657,7 @@ async function newStream(
 			await raceWithSignal(waitForUpdateEnd, signal);
 			if (tFirstAppend < 0) {
 				tFirstAppend = performance.now();
+				logStartup();
 			}
 
 			const end =
