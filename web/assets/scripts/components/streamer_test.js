@@ -934,6 +934,58 @@ describe("feed", () => {
 		jest.useRealTimers();
 	});
 
+	test("stagger delay is excluded from startup watchdog timing", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, [], 400);
+		// 400ms stagger + 14000ms attempt is still inside the 15s grace.
+		await jest.advanceTimersByTimeAsync(14400);
+		expect(fetches.filter((u) => u.includes("start-session"))).toHaveLength(1);
+		await jest.advanceTimersByTimeAsync(6000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThanOrEqual(2);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("two restarts trigger adaptive sub-stream switch", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				codec: "hvc1.1.6.L93.B0",
+				subCodec: "avc1.42E01E",
+			},
+			false,
+			[],
+		);
+		await jest.advanceTimersByTimeAsync(40000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions.length).toBeGreaterThanOrEqual(3);
+		expect(startSessions[0]).toContain("sub-stream=false");
+		expect(startSessions.at(-1)).toContain("sub-stream=true");
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
 	test("video is muted via property and play is requested", async () => {
 		jest.useFakeTimers();
 		const fetches = [];
