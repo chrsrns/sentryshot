@@ -325,13 +325,17 @@ describe("feed", () => {
 
 	/**
 	 * Install a fake MediaSource with controllable sourceopen/updateend.
-	 * @param {{sourceOpen?: boolean, updateEnd?: boolean}} [opts]
+	 * @param {{sourceOpen?: boolean, updateEnd?: boolean, isTypeSupported?: (mime: string) => boolean}} [opts]
 	 */
 	function installFakeMse(opts = {}) {
-		const { sourceOpen = true, updateEnd = true } = opts;
+		const {
+			sourceOpen = true,
+			updateEnd = true,
+			isTypeSupported = () => true,
+		} = opts;
 		// @ts-ignore
 		function FakeMediaSource() {}
-		FakeMediaSource.isTypeSupported = () => true;
+		FakeMediaSource.isTypeSupported = (mime) => isTypeSupported(mime);
 		FakeMediaSource.prototype.addEventListener = (type, fn) => {
 			if (type === "sourceopen" && sourceOpen) fn();
 		};
@@ -604,6 +608,303 @@ describe("feed", () => {
 
 		expect(fetches).toHaveLength(0);
 		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("slow startup switches the tile to its sub-stream", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				codec: "hvc1.1.6.L93.B0",
+				subCodec: "avc1.42E01E",
+			},
+			false,
+			[],
+		);
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		// First frame presented 4s after start: over the 3s slow threshold.
+		await jest.advanceTimersByTimeAsync(4000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		// Freeze -> 12s stall abort -> switch -> 3s sleep -> restart.
+		await jest.advanceTimersByTimeAsync(17000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions.length).toBeGreaterThanOrEqual(2);
+		expect(startSessions[0]).toContain("sub-stream=false");
+		expect(startSessions.at(-1)).toContain("sub-stream=true");
+		expect(consoleError).not.toHaveBeenCalled();
+		const badge = feed.elem.querySelector(".player-overlay-codec");
+		expect(badge && badge.textContent).toBe("avc1");
+	});
+
+	test("runtime subCodec gate blocks adaptive switch", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				codec: "hvc1.1.6.L93.B0",
+			},
+			false,
+			[],
+		);
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		await jest.advanceTimersByTimeAsync(4000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		await jest.advanceTimersByTimeAsync(17000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions.length).toBeGreaterThanOrEqual(2);
+		expect(startSessions.every((u) => u.includes("sub-stream=false"))).toBe(
+			true,
+		);
+	});
+
+	test("browser codec gate blocks adaptive switch", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({
+			sourceOpen: true,
+			updateEnd: true,
+			isTypeSupported: (mime) => !mime.includes("hvc1"),
+		});
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				codec: "avc1.42E01E",
+				subCodec: "hvc1.1.6.L93.B0",
+			},
+			false,
+			[],
+		);
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		await jest.advanceTimersByTimeAsync(4000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		await jest.advanceTimersByTimeAsync(17000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions.length).toBeGreaterThanOrEqual(2);
+		expect(startSessions.every((u) => u.includes("sub-stream=false"))).toBe(
+			true,
+		);
+	});
+
+	test("switched-run 404 reverts to main and does not re-arm", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		let startCount = 0;
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				startCount += 1;
+				if (startCount === 2) {
+					return Promise.resolve({
+						status: 404,
+						text: () => Promise.resolve("muxer not exist"),
+					});
+				}
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				codec: "avc1.42E01E",
+				subCodec: "avc1.64001E",
+			},
+			false,
+			[],
+		);
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		await jest.advanceTimersByTimeAsync(4000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		// First restart switches to sub (404), reverts, then runs main.
+		await jest.advanceTimersByTimeAsync(24000);
+		// Another main-stream startup timeout must not switch again.
+		await jest.advanceTimersByTimeAsync(20000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions[0]).toContain("sub-stream=false");
+		expect(startSessions[1]).toContain("sub-stream=true");
+		expect(startSessions[2]).toContain("sub-stream=false");
+		expect(startSessions.slice(2).every((u) => u.includes("sub-stream=false"))).toBe(
+			true,
+		);
+		const badge = feed.elem.querySelector(".player-overlay-codec");
+		expect(badge && badge.textContent).toBe("avc1");
+	});
+
+	test("switched-run codec failure reverts with no overlay", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		let startCount = 0;
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				startCount += 1;
+				const codecs = startCount === 2 ? "vp9.00" : "avc1.42E01E";
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs,
+						}),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		installFakeMse({
+			sourceOpen: true,
+			updateEnd: true,
+			isTypeSupported: (mime) => !mime.includes("vp9"),
+		});
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				codec: "avc1.42E01E",
+				subCodec: "avc1.64001E",
+			},
+			false,
+			[],
+		);
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		await jest.advanceTimersByTimeAsync(4000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		await jest.advanceTimersByTimeAsync(24000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions[0]).toContain("sub-stream=false");
+		expect(startSessions[1]).toContain("sub-stream=true");
+		expect(startSessions[2]).toContain("sub-stream=false");
+		expect(feed.elem.querySelector(".js-media-unsupported")).toBeNull();
+		const badge = feed.elem.querySelector(".player-overlay-codec");
+		expect(badge && badge.textContent).toBe("avc1");
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("badge element is created on switch and removed on revert without main codec", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		let startCount = 0;
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				startCount += 1;
+				if (startCount === 2) {
+					return Promise.resolve({
+						status: 404,
+						text: () => Promise.resolve("muxer not exist"),
+					});
+				}
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream(
+			{
+				id: "a",
+				name: "m",
+				hasSubStream: true,
+				subCodec: "avc1.42E01E",
+			},
+			false,
+			[],
+		);
+		expect(feed.elem.querySelector(".player-overlay-codec")).toBeNull();
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		await jest.advanceTimersByTimeAsync(4000);
+		// @ts-ignore
+		$video.ontimeupdate();
+		// Switch creates the badge, then 404 revert removes it (main codec absent).
+		await jest.advanceTimersByTimeAsync(24000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions[1]).toContain("sub-stream=true");
+		expect(feed.elem.querySelector(".player-overlay-codec")).toBeNull();
 	});
 });
 

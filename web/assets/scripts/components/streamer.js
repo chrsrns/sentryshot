@@ -19,6 +19,10 @@ const STARTUP_DEADLINE_MS = 15000;
 // Playing phase: abort only after this long without a timeupdate (~3 x 4s
 // stall windows) so transient decoder starvation self-heals.
 const STALL_ABORT_MS = 12000;
+// Adaptive sub-stream fallback: switch a tile to its sub-stream when its
+// startup is slow or it keeps restarting.
+const SLOW_STARTUP_MS = 3000;
+const SLOW_RESTARTS = 2;
 
 /**
  * @template T
@@ -75,11 +79,14 @@ function newStreamer(monitor, preferLowRes, streamer, buttons = []) {
 function newSlowPollStream(monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 	const monitorId = monitor["id"];
 	const subStream = monitor.hasSubStream && preferLowRes;
+	const mainCodec = (monitor["codec"] || "").split(".")[0];
+	const subCodec =
+		monitor.hasSubStream === true && monitor["subCodec"]
+			? monitor["subCodec"]
+			: "";
 	// Codec of the stream being played, from monitorsInfo (absent when the
 	// stream is down). Badge shows the codec family, e.g. "avc1"/"hvc1".
-	const codec = ((subStream && monitor["subCodec"]) || monitor["codec"] || "").split(
-		".",
-	)[0];
+	const codec = ((subStream && subCodec) || monitor["codec"] || "").split(".")[0];
 
 	const buttonElems = [];
 	for (const button of buttons) {
@@ -156,8 +163,35 @@ function newSlowPollStream(monitor, preferLowRes, buttons = [], startDelayMs = 0
 	}
 	const abort = new AbortController();
 	const debugOverlay = newDebugOverlay(elem);
+	const $nameOverlay = elem.querySelector(".player-overlay");
+	/** @param {string} family */
+	const setBadge = (family) => {
+		if ($nameOverlay === null) {
+			return;
+		}
+		let $badge = $nameOverlay.querySelector(".player-overlay-codec");
+		if (family === "") {
+			if ($badge !== null) {
+				$badge.remove();
+			}
+			return;
+		}
+		if ($badge === null) {
+			$badge = htmlToElem(
+				`<span class="player-overlay-codec" style="margin-left: 0.4em; opacity: 0.7;"></span>`,
+			);
+			$nameOverlay.append($badge);
+		}
+		$badge.textContent = family;
+	};
+	const canSwitchToSub =
+		monitor.hasSubStream === true && !preferLowRes && subCodec !== "";
 	newStream(abort.signal, $video, debugOverlay, monitorId, subStream, elem, {
 		startDelayMs,
+		canSwitchToSub,
+		subCodec,
+		mainCodec,
+		onBadge: setBadge,
 	});
 
 	return {
@@ -260,6 +294,10 @@ function newRecordingsBtn(monitorIds) {
 /**
  * @typedef StreamOptions
  * @property {number=} startDelayMs
+ * @property {boolean=} canSwitchToSub
+ * @property {string=} subCodec
+ * @property {string=} mainCodec
+ * @property {(family: string) => void=} onBadge
  */
 
 /**
@@ -280,7 +318,13 @@ async function newStream(
 	elem,
 	options = {},
 ) {
-	const { startDelayMs = 0 } = options;
+	const {
+		startDelayMs = 0,
+		canSwitchToSub = false,
+		subCodec = "",
+		mainCodec = "",
+		onBadge,
+	} = options;
 	/** @type {number} */
 	let targetDelayMs = 0;
 	$video.onwaiting = () => {
@@ -297,6 +341,22 @@ async function newStream(
 	// Stable across restarts: the server re-anchors this session instead of
 	// allocating a new slot, so restart storms don't churn the session table.
 	const sessionId = Math.floor(Math.random() * 99999);
+	let useSubStream = subStream;
+	let maySwitchToSub = canSwitchToSub && !subStream;
+	let didSwitch = false;
+	let startupTooSlow = false;
+
+	const revertToMain = () => {
+		useSubStream = false;
+		maySwitchToSub = false;
+		didSwitch = false;
+		for (const overlay of elem.querySelectorAll(".js-media-unsupported")) {
+			overlay.remove();
+		}
+		if (onBadge) {
+			onBadge(mainCodec);
+		}
+	};
 
 	/** @param {AbortSignal} signal */
 	const run = async (signal) => {
@@ -305,6 +365,7 @@ async function newStream(
 		let lastTimeUpdateAt = 0;
 		let startTimeMs = 0;
 		let hasStartTime = false;
+		startupTooSlow = false;
 
 		// One second loop. Starts before any awaited work so a hung
 		// sourceopen/updateend cannot defeat the watchdog.
@@ -346,7 +407,7 @@ async function newStream(
 		const query = new URLSearchParams({
 			"session-id": String(sessionId),
 			"monitor-id": monitorId,
-			"sub-stream": String(subStream),
+			"sub-stream": String(useSubStream),
 		});
 		const startSessionUrl = new URL(
 			`${relativePathname("api/streamer/start-session")}?${query}`,
@@ -359,9 +420,11 @@ async function newStream(
 			signal,
 		);
 		if (response.status !== 200) {
-			throw new Error(
-				`failed to start session: ${response.status}, ${await raceWithSignal(response.text(), signal)}`,
-			);
+			const body = await raceWithSignal(response.text(), signal);
+			if (didSwitch) {
+				revertToMain();
+			}
+			throw new Error(`failed to start session: ${response.status}, ${body}`);
 		}
 
 		/** @type {StartSessionResponse} */
@@ -388,6 +451,10 @@ async function newStream(
 		// forever; codec support is static per browser so retrying
 		// is pointless.
 		if (!SourceApi.isTypeSupported(mimeCodec)) {
+			if (didSwitch) {
+				revertToMain();
+				return;
+			}
 			fatalError = new Error(`codec unsupported by this browser: ${codecs}`);
 			// On-tile hint so the failure isn't a silent black tile.
 			elem.append(
@@ -417,6 +484,13 @@ async function newStream(
 		const sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
 
 		$video.ontimeupdate = () => {
+			if (
+				!hasPresentedFrame &&
+				maySwitchToSub &&
+				performance.now() - t0 > SLOW_STARTUP_MS
+			) {
+				startupTooSlow = true;
+			}
 			hasPresentedFrame = true;
 			lastTimeUpdateAt = performance.now();
 			if (debugOverlay.enabled()) {
@@ -560,6 +634,27 @@ async function newStream(
 			lastError = fatalError.message;
 			console.error(fatalError);
 			return;
+		}
+		// Slow tile: fall back to the sub-stream once it has proven slow.
+		if (
+			maySwitchToSub &&
+			(startupTooSlow || nRestartCount >= SLOW_RESTARTS)
+		) {
+			maySwitchToSub = false;
+			// @ts-ignore
+			const SourceApi = window.ManagedMediaSource || window.MediaSource;
+			const subMime = `video/mp4; codecs="${subCodec}"`;
+			if (
+				subCodec !== "" &&
+				SourceApi !== undefined &&
+				SourceApi.isTypeSupported(subMime)
+			) {
+				useSubStream = true;
+				didSwitch = true;
+				if (onBadge) {
+					onBadge(subCodec.split(".")[0]);
+				}
+			}
 		}
 		await sleep(parentSignal, 3000);
 	}
