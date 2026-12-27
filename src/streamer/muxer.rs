@@ -71,6 +71,9 @@ impl Muxer {
     }
 
     // Starts a session and returns the date time of the first frame.
+    // An existing session id is re-anchored to the last completed GOP
+    // instead of allocating a new slot, so a client restart reuses its
+    // session rather than churning the session table.
     pub(crate) async fn start_session(&self, session_id: u32) -> StartSessionReponse {
         use StartSessionReponse::*;
         let mut state = self.state.lock().await;
@@ -78,18 +81,37 @@ impl Muxer {
             return MuxerCancelled;
         };
 
-        for id in state.sessions.iter().map(|v| v.0) {
-            if id == session_id {
-                return SessionAlreadyExist;
-            }
-        }
-
         let Some(last_gop) = state.gops.back() else {
             return NotReady;
         };
         let start_frame = &last_gop.frames[0];
         let start_time = start_frame.pts;
         let start_frame_id = start_frame.id;
+
+        let existing = state
+            .sessions
+            .iter()
+            .enumerate()
+            .find_map(|(idx, (id, session))| {
+                (*id == session_id).then(|| (idx, session.clone()))
+            });
+        if let Some((idx, session)) = existing {
+            {
+                let mut session_guard = session.lock().await;
+                session_guard.start_time = start_time;
+                session_guard.first_request = true;
+                session_guard.next_frame_id = start_frame_id;
+                session_guard.parked = false;
+                session_guard.generation = session_guard.generation.wrapping_add(1);
+            }
+            if let Some((_, session)) = state.sessions.remove(idx) {
+                state.sessions.push_back((session_id, session));
+            }
+            return Ready(StartSessionResponseReady {
+                start_time: start_time.into(),
+                codecs: self.params.codec.clone(),
+            });
+        }
 
         if state.sessions.len() >= Self::MAX_SESSIONS {
             state.sessions.pop_front();
@@ -102,6 +124,7 @@ impl Muxer {
                 first_request: true,
                 next_frame_id: start_frame_id,
                 parked: false,
+                generation: 0,
             })),
         ));
         Ready(StartSessionResponseReady {
@@ -163,6 +186,10 @@ impl Muxer {
             return;
         }
         session_guard.parked = true;
+        let generation = session_guard.generation;
+        let init_content = session_guard
+            .first_request
+            .then(|| state.init_content.clone());
 
         let (tx, rx) = oneshot::channel();
         state.frames_on_hold.push(tx);
@@ -178,10 +205,36 @@ impl Muxer {
             return;
         };
         let mut session_guard = session.lock().await;
+        if session_guard.generation != generation {
+            _ = req.res_tx.send(MuxerCancelled);
+            return;
+        }
         session_guard.parked = false;
         session_guard.next_frame_id = new_frame.id + 1;
-        let response = Ready(new_frame.muxed(session_guard.start_time));
-        _ = req.res_tx.send(response);
+        session_guard.first_request = false;
+        let response = new_frame.muxed(session_guard.start_time).map(|muxed| {
+            let mut buf = init_content.unwrap_or_default();
+            buf.extend(muxed);
+            buf
+        });
+        _ = req.res_tx.send(Ready(response));
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn test_force_first_request_park(&self, session_id: u32) {
+        let mut state = self.state.lock().await;
+        let Some(state) = state.as_mut() else {
+            return;
+        };
+        let Some(last_id) = state.frames.back().map(|frame| frame.id) else {
+            return;
+        };
+        if let Some(session) = state.get_session(session_id) {
+            let mut session_guard = session.lock().await;
+            session_guard.first_request = true;
+            session_guard.next_frame_id = last_id + 1;
+            session_guard.parked = false;
+        }
     }
 
     #[cfg(test)]
@@ -407,7 +460,6 @@ pub enum StartSessionReponse {
     // Date time of first frame.
     Ready(StartSessionResponseReady),
     NotReady,
-    SessionAlreadyExist,
     MuxerNotExist,
     StreamerCancelled,
     MuxerCancelled,
@@ -470,6 +522,9 @@ struct Session {
     /// floor still read `next_frame_id`; the flag keeps concurrent plays
     /// out (`SessionAlreadyLocked`) without holding the lock.
     parked: bool,
+    /// Incremented on re-anchor; parked waiters captured an older value
+    /// discard their wake-up without mutating session state.
+    generation: u64,
 }
 
 struct Frame {

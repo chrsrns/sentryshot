@@ -99,10 +99,11 @@ async fn test_start_session() {
         StartSessionReponse::Ready(_)
     ));
     assert_eq!(1, muxer.debug_state().await.num_sessions);
-    assert_eq!(
+    // Re-starting an existing session id re-anchors it in place.
+    assert!(matches!(
         streamer.start_session(m_id("test"), false, 123).await,
-        StartSessionReponse::SessionAlreadyExist
-    );
+        StartSessionReponse::Ready(_)
+    ));
     assert_eq!(1, muxer.debug_state().await.num_sessions);
 
     for i in 0..Muxer::MAX_SESSIONS + 5 {
@@ -114,6 +115,213 @@ async fn test_start_session() {
         ));
     }
     assert_eq!(Muxer::MAX_SESSIONS, muxer.debug_state().await.num_sessions);
+}
+
+#[tokio::test]
+async fn test_restart_session_reanchors_in_place() {
+    let token = CancellationToken::new();
+    let streamer = Streamer::new(token.clone(), DummyLogger::new());
+
+    let (muxer, mut writer) = streamer
+        .new_muxer2(
+            token.clone(),
+            m_id("test"),
+            false,
+            test_params(),
+            UnixH264::new(0),
+            frame(0, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+
+    writer.write_h264(frame(1, true)).await.unwrap();
+    _ = streamer.start_session(m_id("test"), false, 7).await.unwrap();
+    // Consume the cached backlog so the next play serves new frames only.
+    _ = streamer.play(m_id("test"), false, 7).await.unwrap();
+    writer.write_h264(frame(2, true)).await.unwrap();
+    _ = streamer.play(m_id("test"), false, 7).await.unwrap();
+
+    // Client restart with the same session id re-anchors in place.
+    assert!(matches!(
+        streamer.start_session(m_id("test"), false, 7).await,
+        StartSessionReponse::Ready(_)
+    ));
+    assert_eq!(1, muxer.debug_state().await.num_sessions);
+
+    // Re-anchored session starts with init content again.
+    let got = streamer.play(m_id("test"), false, 7).await.unwrap();
+    assert_eq!(&got[4..8], b"ftyp");
+}
+
+#[tokio::test]
+async fn test_reanchor_moves_session_to_most_recent() {
+    let token = CancellationToken::new();
+    let streamer = Streamer::new(token.clone(), DummyLogger::new());
+
+    let (_muxer, mut writer) = streamer
+        .new_muxer2(
+            token.clone(),
+            m_id("test"),
+            false,
+            test_params(),
+            UnixH264::new(0),
+            frame(0, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    writer.write_h264(frame(1, true)).await.unwrap();
+
+    for id in 1..=u32::try_from(Muxer::MAX_SESSIONS).unwrap() {
+        assert!(matches!(
+            streamer.start_session(m_id("test"), false, id).await,
+            StartSessionReponse::Ready(_)
+        ));
+    }
+
+    // Re-anchor the oldest session; it becomes most-recent.
+    assert!(matches!(
+        streamer.start_session(m_id("test"), false, 1).await,
+        StartSessionReponse::Ready(_)
+    ));
+
+    // Adding a new session evicts id 2, not the re-anchored id 1.
+    assert!(matches!(
+        streamer.start_session(m_id("test"), false, 100).await,
+        StartSessionReponse::Ready(_)
+    ));
+    assert!(matches!(
+        streamer.play(m_id("test"), false, 2).await,
+        PlayReponse::SessionNotExist
+    ));
+    assert!(matches!(
+        streamer.play(m_id("test"), false, 1).await,
+        PlayReponse::Ready(_)
+    ));
+}
+
+#[tokio::test]
+async fn test_reanchor_invalidates_parked_waiter() {
+    let token = CancellationToken::new();
+    let streamer = Streamer::new(token.clone(), DummyLogger::new());
+
+    let (muxer, mut writer) = streamer
+        .new_muxer2(
+            token.clone(),
+            m_id("test"),
+            false,
+            test_params(),
+            UnixH264::new(0),
+            frame(0, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    writer.write_h264(frame(1, true)).await.unwrap();
+
+    _ = streamer.start_session(m_id("test"), false, 7).await.unwrap();
+    // Consume cached backlog so the next play parks.
+    _ = streamer.play(m_id("test"), false, 7).await.unwrap();
+
+    let streamer2 = streamer.clone();
+    let parked = tokio::spawn(async move { streamer2.play(m_id("test"), false, 7).await });
+    while muxer.debug_state().await.frame_on_hold_count != 1 {
+        tokio::task::yield_now().await;
+    }
+
+    // Re-anchor while the old request is parked.
+    assert!(matches!(
+        streamer.start_session(m_id("test"), false, 7).await,
+        StartSessionReponse::Ready(_)
+    ));
+    assert_eq!(1, muxer.debug_state().await.num_sessions);
+
+    writer.write_h264(frame(2, true)).await.unwrap();
+    assert!(matches!(
+        parked.await.unwrap(),
+        PlayReponse::MuxerCancelled
+    ));
+
+    // Fresh play still gets init plus cached frames.
+    let got = streamer.play(m_id("test"), false, 7).await.unwrap();
+    assert_eq!(&got[4..8], b"ftyp");
+}
+
+#[tokio::test]
+async fn test_wake_then_reanchor_discards_stale_waiter() {
+    let token = CancellationToken::new();
+    let streamer = Streamer::new(token.clone(), DummyLogger::new());
+
+    let (muxer, mut writer) = streamer
+        .new_muxer2(
+            token.clone(),
+            m_id("test"),
+            false,
+            test_params(),
+            UnixH264::new(0),
+            frame(0, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    writer.write_h264(frame(1, true)).await.unwrap();
+
+    _ = streamer.start_session(m_id("test"), false, 7).await.unwrap();
+    _ = streamer.play(m_id("test"), false, 7).await.unwrap();
+
+    let streamer2 = streamer.clone();
+    let parked = tokio::spawn(async move { streamer2.play(m_id("test"), false, 7).await });
+    while muxer.debug_state().await.frame_on_hold_count != 1 {
+        tokio::task::yield_now().await;
+    }
+
+    // Wake the waiter, then re-anchor before it re-locks the session.
+    writer.write_h264(frame(2, true)).await.unwrap();
+    assert!(matches!(
+        streamer.start_session(m_id("test"), false, 7).await,
+        StartSessionReponse::Ready(_)
+    ));
+    assert!(matches!(
+        parked.await.unwrap(),
+        PlayReponse::MuxerCancelled
+    ));
+
+    let got = streamer.play(m_id("test"), false, 7).await.unwrap();
+    assert_eq!(&got[4..8], b"ftyp");
+}
+
+#[tokio::test]
+async fn test_parked_first_request_prepends_init() {
+    let token = CancellationToken::new();
+    let streamer = Streamer::new(token.clone(), DummyLogger::new());
+
+    let (muxer, mut writer) = streamer
+        .new_muxer2(
+            token.clone(),
+            m_id("test"),
+            false,
+            test_params(),
+            UnixH264::new(0),
+            frame(0, true),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    writer.write_h264(frame(1, true)).await.unwrap();
+
+    _ = streamer.start_session(m_id("test"), false, 7).await.unwrap();
+    muxer.test_force_first_request_park(7).await;
+
+    let streamer2 = streamer.clone();
+    let parked = tokio::spawn(async move { streamer2.play(m_id("test"), false, 7).await });
+    while muxer.debug_state().await.frame_on_hold_count != 1 {
+        tokio::task::yield_now().await;
+    }
+
+    writer.write_h264(frame(2, true)).await.unwrap();
+    let got = parked.await.unwrap().unwrap();
+    assert_eq!(&got[4..8], b"ftyp");
 }
 
 #[tokio::test]
