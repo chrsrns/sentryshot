@@ -281,4 +281,34 @@ describe("feed", () => {
 		// @ts-ignore
 		delete window.MediaSource;
 	});
+
+	test("late HLS play rejection after destroy does not re-arm retry", async () => {
+		MockHls.instances = [];
+		/** @type {(error: Error) => void} */
+		let rejectPlay;
+		playMock.mockImplementation(
+			() =>
+				new Promise((_resolve, reject) => {
+					rejectPlay = reject;
+				}),
+		);
+		global.fetch = () =>
+			Promise.resolve({
+				text: () => Promise.resolve(playlistWithCodec("avc1.64001E")),
+			});
+		// @ts-ignore
+		window.MediaSource = { isTypeSupported: () => true };
+
+		const feed = newFeed(MockHls, { id: "a" }, false, []);
+		await flush();
+		expect(playMock).toHaveBeenCalledTimes(1);
+		feed.destroy();
+		rejectPlay(new DOMException("autoplay blocked", "NotAllowedError"));
+		await flush();
+		document.dispatchEvent(new Event("pointerdown"));
+		await flush();
+		expect(playMock).toHaveBeenCalledTimes(1);
+		// @ts-ignore
+		delete window.MediaSource;
+	});
 });

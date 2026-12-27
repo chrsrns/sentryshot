@@ -1021,6 +1021,34 @@ describe("feed", () => {
 		cleanupFakeMse(consoleError, consoleWarn);
 	});
 
+	test("late play rejection after destroy does not re-arm retry", async () => {
+		jest.useFakeTimers();
+		/** @type {(error: Error) => void} */
+		let rejectPlay;
+		playMock.mockImplementation(
+			() =>
+				new Promise((_resolve, reject) => {
+					rejectPlay = reject;
+				}),
+		);
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+		feed.destroy();
+		rejectPlay(new DOMException("autoplay blocked", "NotAllowedError"));
+		await jest.advanceTimersByTimeAsync(0);
+		document.dispatchEvent(new Event("pointerdown"));
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+		cleanupFakeMse(consoleError, consoleWarn);
+	});
+
 	test("debug disabled suppresses startup info and restart warnings", async () => {
 		jest.useFakeTimers();
 		const fetches = [];

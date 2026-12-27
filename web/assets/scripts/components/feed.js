@@ -156,6 +156,7 @@ function newFeed(
 			})
 			.catch((error) => {
 				if (
+					!destroyed &&
 					error instanceof DOMException &&
 					error.name === "NotAllowedError" &&
 					!gestureArmed

@@ -425,6 +425,7 @@ async function newStream(
 			})
 			.catch((error) => {
 				if (
+					!cancelled &&
 					error instanceof DOMException &&
 					error.name === "NotAllowedError" &&
 					!gestureArmed
