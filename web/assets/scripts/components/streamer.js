@@ -12,6 +12,40 @@ import {
 import { newFeed } from "./feed.js";
 import Hls from "../vendor/hls.js";
 
+// A session that has not presented a frame yet gets a long grace: slow
+// decoders on mobile can take several seconds, and aborting early only
+// restarts the same slow init.
+const STARTUP_DEADLINE_MS = 15000;
+// Playing phase: abort only after this long without a timeupdate (~3 x 4s
+// stall windows) so transient decoder starvation self-heals.
+const STALL_ABORT_MS = 12000;
+
+/**
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {AbortSignal} signal
+ * @return {Promise<T>}
+ */
+function raceWithSignal(promise, signal) {
+	if (signal.aborted) {
+		return Promise.reject(signal.reason);
+	}
+	return new Promise((resolve, reject) => {
+		const onAbort = () => reject(signal.reason);
+		signal.addEventListener("abort", onAbort, { once: true });
+		promise
+			.then((value) => {
+				signal.removeEventListener("abort", onAbort);
+				resolve(value);
+				return value;
+			})
+			.catch((error) => {
+				signal.removeEventListener("abort", onAbort);
+				reject(error);
+			});
+	});
+}
+
 /**
  * @typedef {import("./feed.js").Monitor} Monitor
  * @typedef {import("./feed.js").Button} Button
@@ -35,9 +69,10 @@ function newStreamer(monitor, preferLowRes, streamer, buttons = []) {
  * @param {Monitor} monitor
  * @param {boolean} preferLowRes
  * @param {Button[]} buttons
+ * @param {number=} startDelayMs
  * @return {Feed}
  */
-function newSlowPollStream(monitor, preferLowRes, buttons = []) {
+function newSlowPollStream(monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 	const monitorId = monitor["id"];
 	const subStream = monitor.hasSubStream && preferLowRes;
 	// Codec of the stream being played, from monitorsInfo (absent when the
@@ -121,7 +156,9 @@ function newSlowPollStream(monitor, preferLowRes, buttons = []) {
 	}
 	const abort = new AbortController();
 	const debugOverlay = newDebugOverlay(elem);
-	newStream(abort.signal, $video, debugOverlay, monitorId, subStream, elem);
+	newStream(abort.signal, $video, debugOverlay, monitorId, subStream, elem, {
+		startDelayMs,
+	});
 
 	return {
 		elem: $wrapper,
@@ -221,14 +258,29 @@ function newRecordingsBtn(monitorIds) {
  */
 
 /**
+ * @typedef StreamOptions
+ * @property {number=} startDelayMs
+ */
+
+/**
  * @param {AbortSignal} parentSignal
  * @param {HTMLVideoElement} $video
  * @param {DebugOvelay} debugOverlay
  * @param {String} monitorId
  * @param {boolean} subStream
  * @param {Element} elem
+ * @param {StreamOptions=} options
  */
-async function newStream(parentSignal, $video, debugOverlay, monitorId, subStream, elem) {
+async function newStream(
+	parentSignal,
+	$video,
+	debugOverlay,
+	monitorId,
+	subStream,
+	elem,
+	options = {},
+) {
+	const { startDelayMs = 0 } = options;
 	/** @type {number} */
 	let targetDelayMs = 0;
 	$video.onwaiting = () => {
@@ -241,10 +293,56 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 	let lastError;
 	/** @type {Error | undefined} */
 	let fatalError;
+	let nRestartCount = 0;
+	// Stable across restarts: the server re-anchors this session instead of
+	// allocating a new slot, so restart storms don't churn the session table.
+	const sessionId = Math.floor(Math.random() * 99999);
 
 	/** @param {AbortSignal} signal */
 	const run = async (signal) => {
-		const sessionId = Math.floor(Math.random() * 99999);
+		const t0 = performance.now();
+		let hasPresentedFrame = false;
+		let lastTimeUpdateAt = 0;
+		let startTimeMs = 0;
+		let hasStartTime = false;
+
+		// One second loop. Starts before any awaited work so a hung
+		// sourceopen/updateend cannot defeat the watchdog.
+		(async () => {
+			while (!signal.aborted) {
+				let aborted;
+				try {
+					aborted = await sleep(signal, 1000);
+				} catch (error) { // eslint-disable-line unicorn/prefer-optional-catch-binding
+					return;
+				}
+
+				if (aborted) {
+					return;
+				}
+				if (hasStartTime) {
+					targetDelayMs = Math.max(targetDelayMs - 10, 0);
+					const currentTimeMs = $video.currentTime * 1000;
+					const delayMs = Date.now() - (startTimeMs + currentTimeMs);
+					$video.playbackRate =
+						delayMs - targetDelayMs < 0
+							? 1
+							: Math.min(1.0002 ** (delayMs - targetDelayMs), 1.5);
+				}
+
+				const now = performance.now();
+				if (!hasPresentedFrame) {
+					if (now - t0 > STARTUP_DEADLINE_MS) {
+						abort.abort("startup-timeout");
+						return;
+					}
+				} else if (now - lastTimeUpdateAt > STALL_ABORT_MS) {
+					abort.abort("stalled");
+					return;
+				}
+			}
+		})();
+
 		const query = new URLSearchParams({
 			"session-id": String(sessionId),
 			"monitor-id": monitorId,
@@ -256,17 +354,24 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 		const playUrl = new URL(`${relativePathname("api/streamer/play")}?${query}`);
 
 		/** @type {Response} */
-		const response = await fetch(startSessionUrl, { method: "post", signal });
+		const response = await raceWithSignal(
+			fetch(startSessionUrl, { method: "post", signal }),
+			signal,
+		);
 		if (response.status !== 200) {
-			return new Error(
-				`failed to start session: ${response.status}, ${await response.text()}`,
+			throw new Error(
+				`failed to start session: ${response.status}, ${await raceWithSignal(response.text(), signal)}`,
 			);
 		}
 
 		/** @type {StartSessionResponse} */
-		const { startTimeNs, codecs } = await response.json();
+		const { startTimeNs, codecs } = await raceWithSignal(
+			response.json(),
+			signal,
+		);
 
-		const startTimeMs = Number(BigInt(startTimeNs) / BigInt(1000000));
+		startTimeMs = Number(BigInt(startTimeNs) / BigInt(1000000));
+		hasStartTime = true;
 
 		const mimeCodec = `video/mp4; codecs="${codecs}"`;
 
@@ -307,13 +412,13 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 			mediaSource.addEventListener("sourceopen", resolve, { once: true });
 		});
 		$video.src = URL.createObjectURL(mediaSource);
-		await waitForSourceOpen;
+		await raceWithSignal(waitForSourceOpen, signal);
 
 		const sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
 
-		let stallCheck = true;
 		$video.ontimeupdate = () => {
-			stallCheck = true;
+			hasPresentedFrame = true;
+			lastTimeUpdateAt = performance.now();
 			if (debugOverlay.enabled()) {
 				const currentTimeMs = $video.currentTime * 1000;
 				const delayMs = Date.now() - (startTimeMs + currentTimeMs);
@@ -337,38 +442,19 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 			}
 		};
 
-		// One second loop.
-		(async () => {
-			for (let i = 0; !cancelled; i++) {
-				if (await sleep(signal, 1000)) {
-					return;
-				}
-				targetDelayMs = Math.max(targetDelayMs - 10, 0);
-				const currentTimeMs = $video.currentTime * 1000;
-				const delayMs = Date.now() - (startTimeMs + currentTimeMs);
-				$video.playbackRate =
-					delayMs - targetDelayMs < 0
-						? 1
-						: Math.min(1.0002 ** (delayMs - targetDelayMs), 1.5);
-
-				if (i % 4 === 0) {
-					if (!stallCheck) {
-						abort.abort("stalled");
-						return;
-					}
-					stallCheck = false;
-				}
-			}
-		})();
-
 		// Fetch loop. Source buffers should not be updated from different loops at the same time.
 		let nUnchangedAppendsInARow = 0;
 		while (!cancelled) {
-			const response = await fetch(playUrl, { signal });
+			const response = await raceWithSignal(
+				fetch(playUrl, { signal }),
+				signal,
+			);
 			if (response.status !== 200) {
-				return new Error(`play failed: ${response.status}, ${await response.text()}`);
+				throw new Error(
+					`play failed: ${response.status}, ${await raceWithSignal(response.text(), signal)}`,
+				);
 			}
-			const buf = await response.arrayBuffer();
+			const buf = await raceWithSignal(response.arrayBuffer(), signal);
 
 			let prevEnd;
 			if (sourceBuffer.buffered.length > 0) {
@@ -382,7 +468,7 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 				throw $video.error;
 			}
 			sourceBuffer.appendBuffer(buf);
-			await waitForUpdateEnd;
+			await raceWithSignal(waitForUpdateEnd, signal);
 
 			const end =
 				sourceBuffer.buffered.length > 0 ? sourceBuffer.buffered.end(0) : 0;
@@ -390,7 +476,7 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 			if (endUnchanged) {
 				nUnchangedAppendsInARow += 1;
 				if (nUnchangedAppendsInARow > 30) {
-					return new Error("buffer end didn't change after 30 appends");
+					throw new Error("buffer end didn't change after 30 appends");
 				}
 			} else {
 				nUnchangedAppendsInARow = 0;
@@ -402,7 +488,7 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 					sourceBuffer.addEventListener("updateend", resolve, { once: true });
 				});
 				sourceBuffer.remove(0, end - 10);
-				await waitForRemove;
+				await raceWithSignal(waitForRemove, signal);
 
 				if (sourceBuffer.buffered.length > 0) {
 					const start = sourceBuffer.buffered.start(0);
@@ -414,27 +500,62 @@ async function newStream(parentSignal, $video, debugOverlay, monitorId, subStrea
 		}
 	};
 
-	// NODE: remove this check.
-	if (parentSignal.throwIfAborted !== undefined) {
-		parentSignal.throwIfAborted();
+	if (parentSignal.aborted) {
+		return;
 	}
 	parentSignal.addEventListener("abort", () => {
 		cancelled = true;
 		abort.abort("parent aborted");
 	});
 
+	// Stagger tile starts so simultaneous decoder inits don't starve each
+	// other on mobile.
+	if (startDelayMs > 0) {
+		try {
+			if (await sleep(parentSignal, startDelayMs)) {
+				return;
+			}
+		} catch (error) { // eslint-disable-line unicorn/prefer-optional-catch-binding
+			return;
+		}
+	}
+	if (cancelled) {
+		return;
+	}
+
 	while (!cancelled) {
 		abort = new AbortController();
 		try {
 			await run(abort.signal);
 		} catch (error) {
-			if (!(error instanceof DOMException && error.name === "AbortError")) {
+			// fetch rejects with signal.reason itself: abort("stalled")
+			// surfaces as the string "stalled", not an AbortError.
+			const reason = abort.signal.reason;
+			if (reason === "cancelled" || reason === "parent aborted") {
+				return;
+			}
+			if (reason === "stalled" || reason === "startup-timeout") {
+				nRestartCount += 1;
+				if (debugOverlay.enabled()) {
+					const what =
+						reason === "stalled" ? "playback stalled" : "startup timed out";
+					console.warn(
+						`stream ${monitorId}: ${what}, restarting session (restart #${nRestartCount})`,
+					);
+				}
+			} else if (error instanceof DOMException && error.name === "AbortError") {
+				nRestartCount += 1;
+			} else {
+				nRestartCount += 1;
 				const noVideoError = !$video.error || $video.error === undefined;
 				lastError = noVideoError ? error.message : $video.error.message;
 				console.error(error);
 			}
 		}
 		abort.abort();
+		if (cancelled) {
+			return;
+		}
 		if (fatalError !== undefined) {
 			lastError = fatalError.message;
 			console.error(fatalError);

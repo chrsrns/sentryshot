@@ -322,6 +322,289 @@ describe("feed", () => {
 		expect(feed2.elem.querySelector(".player-overlay-codec")).toBeNull();
 		feed2.destroy();
 	});
+
+	/**
+	 * Install a fake MediaSource with controllable sourceopen/updateend.
+	 * @param {{sourceOpen?: boolean, updateEnd?: boolean}} [opts]
+	 */
+	function installFakeMse(opts = {}) {
+		const { sourceOpen = true, updateEnd = true } = opts;
+		// @ts-ignore
+		function FakeMediaSource() {}
+		FakeMediaSource.isTypeSupported = () => true;
+		FakeMediaSource.prototype.addEventListener = (type, fn) => {
+			if (type === "sourceopen" && sourceOpen) fn();
+		};
+		FakeMediaSource.prototype.addSourceBuffer = () => ({
+			buffered: { length: 0 },
+			addEventListener(type, fn) {
+				if (type === "updateend" && updateEnd) fn();
+			},
+			appendBuffer() {},
+			remove() {},
+		});
+		window.MediaSource = FakeMediaSource;
+		// @ts-ignore
+		URL.createObjectURL = () => "blob:x";
+	}
+
+	/**
+	 * @param {Array<{status: number, text?: () => Promise<string>, arrayBuffer?: () => Promise<ArrayBuffer>}>} playResponses
+	 * @param {string[]} fetches
+	 */
+	function installStartSessionFetch(fetches, playResponses = []) {
+		let playIndex = 0;
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			const next = playResponses[playIndex];
+			playIndex += 1;
+			if (next !== undefined) {
+				return Promise.resolve(next);
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+	}
+
+	function cleanupFakeMse(consoleError, consoleWarn) {
+		jest.useRealTimers();
+		// @ts-ignore
+		delete window.MediaSource;
+		// @ts-ignore
+		delete URL.createObjectURL;
+		consoleError.mockRestore();
+		consoleWarn.mockRestore();
+	}
+
+	test("startup grace delays watchdog restart until 15s", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		await jest.advanceTimersByTimeAsync(9000);
+		expect(fetches.filter((u) => u.includes("start-session"))).toHaveLength(1);
+		expect(consoleWarn).not.toHaveBeenCalled();
+
+		await jest.advanceTimersByTimeAsync(12000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThanOrEqual(2);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("playing stall aborts after 12s without timeupdate", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		const $video = feed.elem.querySelector("video");
+		// A frame was presented: playing-phase stall window applies.
+		// @ts-ignore
+		$video.ontimeupdate();
+		await jest.advanceTimersByTimeAsync(8000);
+		expect(fetches.filter((u) => u.includes("start-session"))).toHaveLength(1);
+
+		await jest.advanceTimersByTimeAsync(8000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThanOrEqual(2);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("startup phase resets on each attempt", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		await jest.advanceTimersByTimeAsync(16000);
+		await jest.advanceTimersByTimeAsync(3000);
+		const afterFirstRestart = fetches.filter((u) =>
+			u.includes("start-session"),
+		).length;
+		expect(afterFirstRestart).toBeGreaterThanOrEqual(2);
+
+		// Second attempt gets a fresh 15s startup grace.
+		await jest.advanceTimersByTimeAsync(10000);
+		expect(
+			fetches.filter((u) => u.includes("start-session")),
+		).toHaveLength(afterFirstRestart);
+
+		await jest.advanceTimersByTimeAsync(10000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThan(afterFirstRestart);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("cancellation exits without restart or logging", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		feed.destroy();
+		await jest.advanceTimersByTimeAsync(10000);
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(fetches.filter((u) => u.includes("start-session"))).toHaveLength(1);
+		expect(consoleError).not.toHaveBeenCalled();
+		expect(consoleWarn).not.toHaveBeenCalled();
+	});
+
+	test("session id stays stable across restarts", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		await jest.advanceTimersByTimeAsync(20000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		const startSessions = fetches.filter((u) => u.includes("start-session"));
+		expect(startSessions.length).toBeGreaterThanOrEqual(2);
+		const ids = new Set(
+			startSessions.map((u) => new URL(u).searchParams.get("session-id")),
+		);
+		expect(ids.size).toBe(1);
+	});
+
+	test("returned play fault surfaces as error and restarts", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches, [
+			{
+				status: 410,
+				text: () => Promise.resolve("frames expired"),
+			},
+		]);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(1000);
+		expect(consoleError).toHaveBeenCalledWith(
+			expect.objectContaining({
+				message: expect.stringContaining("play failed"),
+			}),
+		);
+		await jest.advanceTimersByTimeAsync(4000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThanOrEqual(2);
+	});
+
+	test("sourceopen wait is abortable by startup timeout", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: false, updateEnd: false });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(20000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThanOrEqual(2);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("updateend wait is abortable by startup timeout", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches, [
+			{
+				status: 200,
+				arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)),
+			},
+		]);
+		installFakeMse({ sourceOpen: true, updateEnd: false });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(20000);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(
+			fetches.filter((u) => u.includes("start-session")).length,
+		).toBeGreaterThanOrEqual(2);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("abort during stagger delay cancels without starting", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return new Promise(() => {});
+		};
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, [], 400);
+		await jest.advanceTimersByTimeAsync(100);
+		feed.destroy();
+		await jest.advanceTimersByTimeAsync(1000);
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect(fetches).toHaveLength(0);
+		expect(consoleError).not.toHaveBeenCalled();
+	});
 });
 
 /*
