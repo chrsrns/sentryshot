@@ -142,4 +142,79 @@ describe("feed", () => {
 </div>
 `);
 	});
+
+	test("startDelayMs delays HLS playlist fetch and init", async () => {
+		jest.useFakeTimers();
+		MockHls.instances = [];
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return Promise.resolve({
+				text: () => Promise.resolve(playlistWithCodec("avc1.64001E")),
+			});
+		};
+		// @ts-ignore
+		window.MediaSource = { isTypeSupported: () => true };
+		global.alert = jest.fn();
+
+		const feed = newFeed(MockHls, { id: "a" }, false, [], 400);
+		await jest.advanceTimersByTimeAsync(300);
+		expect(fetches).toHaveLength(0);
+		expect(MockHls.instances.length).toBe(0);
+
+		await jest.advanceTimersByTimeAsync(200);
+		expect(fetches).toHaveLength(1);
+		expect(MockHls.instances.length).toBe(1);
+		feed.destroy();
+		// @ts-ignore
+		delete window.MediaSource;
+		jest.useRealTimers();
+	});
+
+	test("destroy during delay cancels HLS start", async () => {
+		jest.useFakeTimers();
+		MockHls.instances = [];
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return Promise.resolve({
+				text: () => Promise.resolve(playlistWithCodec("avc1.64001E")),
+			});
+		};
+		// @ts-ignore
+		window.MediaSource = { isTypeSupported: () => true };
+
+		const feed = newFeed(MockHls, { id: "a" }, false, [], 400);
+		feed.destroy();
+		await jest.advanceTimersByTimeAsync(500);
+		expect(fetches).toHaveLength(0);
+		expect(MockHls.instances.length).toBe(0);
+		// @ts-ignore
+		delete window.MediaSource;
+		jest.useRealTimers();
+	});
+
+	test("native HLS path ignores startDelayMs", async () => {
+		MockHls.instances = [];
+		const originalIsSupported = MockHls.isSupported;
+		const originalCanPlayType = HTMLMediaElement.prototype.canPlayType;
+		const originalPlay = HTMLMediaElement.prototype.play;
+		MockHls.isSupported = () => false;
+		HTMLMediaElement.prototype.canPlayType = () => "maybe";
+		HTMLMediaElement.prototype.play = jest.fn(() => Promise.resolve());
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return Promise.resolve({});
+		};
+
+		const feed = newFeed(MockHls, { id: "a" }, false, [], 400);
+		await flush();
+		feed.destroy();
+		MockHls.isSupported = originalIsSupported;
+		HTMLMediaElement.prototype.canPlayType = originalCanPlayType;
+		HTMLMediaElement.prototype.play = originalPlay;
+
+		expect(fetches.some((u) => u.includes("stream.m3u8"))).toBe(true);
+	});
 });

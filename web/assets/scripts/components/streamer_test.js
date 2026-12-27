@@ -906,6 +906,22 @@ describe("feed", () => {
 		expect(startSessions[1]).toContain("sub-stream=true");
 		expect(feed.elem.querySelector(".player-overlay-codec")).toBeNull();
 	});
+
+	test("startDelayMs delays the first start-session", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return new Promise(() => {});
+		};
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, [], 400);
+		await jest.advanceTimersByTimeAsync(300);
+		expect(fetches).toHaveLength(0);
+		await jest.advanceTimersByTimeAsync(200);
+		expect(fetches.some((u) => u.includes("start-session"))).toBe(true);
+		feed.destroy();
+		jest.useRealTimers();
+	});
 });
 
 /*

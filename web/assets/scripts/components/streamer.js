@@ -61,12 +61,19 @@ function raceWithSignal(promise, signal) {
  * @param {boolean} preferLowRes
  * @param {"hls" | "sp"} streamer
  * @param {Button[]} buttons
+ * @param {number=} startDelayMs
  * @return {Feed}
  */
-function newStreamer(monitor, preferLowRes, streamer, buttons = []) {
+function newStreamer(
+	monitor,
+	preferLowRes,
+	streamer,
+	buttons = [],
+	startDelayMs = 0,
+) {
 	return streamer === "sp"
-		? newSlowPollStream(monitor, preferLowRes, buttons)
-		: newFeed(Hls, monitor, preferLowRes, buttons);
+		? newSlowPollStream(monitor, preferLowRes, buttons, startDelayMs)
+		: newFeed(Hls, monitor, preferLowRes, buttons, startDelayMs);
 }
 
 /**

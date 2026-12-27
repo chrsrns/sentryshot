@@ -4,6 +4,7 @@
 
 import { uidReset } from "./libs/common.js";
 import { newViewer, resBtn } from "./live.js";
+import { jest } from "@jest/globals";
 
 class mockHls {
 	constructor() {}
@@ -359,5 +360,44 @@ describe("live ptz overlay", () => {
 			await Promise.resolve();
 		}
 		expect(calls.some((c) => c.body.command === "stop")).toBe(true);
+	});
+});
+
+describe("live stagger", () => {
+	const mkMonitors = () => [
+		{ enable: true, id: "m1", name: "cam1", hasSubStream: false },
+		{ enable: true, id: "m2", name: "cam2", hasSubStream: false },
+	];
+
+	test("reset staggers tile starts and re-applies on reset", async () => {
+		jest.useFakeTimers();
+		uidReset();
+		document.body.innerHTML = `<div></div>`;
+		const element = document.querySelector("div");
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return new Promise(() => {});
+		};
+
+		// @ts-ignore
+		const viewer = newViewer(element, mkMonitors(), "sp");
+		viewer.reset();
+		await jest.advanceTimersByTimeAsync(0);
+		expect(fetches.filter((u) => u.includes("monitor-id=m1"))).toHaveLength(1);
+		expect(fetches.filter((u) => u.includes("monitor-id=m2"))).toHaveLength(0);
+
+		await jest.advanceTimersByTimeAsync(400);
+		expect(fetches.filter((u) => u.includes("monitor-id=m2"))).toHaveLength(1);
+
+		// Reset re-applies the stagger delays.
+		const before = fetches.length;
+		viewer.reset();
+		await jest.advanceTimersByTimeAsync(0);
+		expect(fetches).toHaveLength(before + 1);
+		await jest.advanceTimersByTimeAsync(400);
+		expect(fetches).toHaveLength(before + 2);
+		jest.clearAllTimers();
+		jest.useRealTimers();
 	});
 });
