@@ -33,9 +33,20 @@ const hlsConfig = {
  * @param {boolean} preferLowRes
  * @param {Button[]} buttons
  * @param {number=} startDelayMs
+ * @param {boolean=} debugEnabled
  * @return {Feed}
  */
-function newFeed(Hls, monitor, preferLowRes, buttons = [], startDelayMs = 0) {
+function newFeed(
+	Hls,
+	monitor,
+	preferLowRes,
+	buttons = [],
+	startDelayMs = 0,
+	debugEnabled = false,
+) {
+	if (debugEnabled) {
+		// Diagnostics are SP-only; HLS accepts and ignores the flag.
+	}
 	const id = monitor["id"];
 
 	let res = "";

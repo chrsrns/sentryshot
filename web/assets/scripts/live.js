@@ -55,6 +55,7 @@ function newViewer($parent, monitors, streamer, ptz) {
 
 	const sortedMonitors = sortByName(monitors);
 	let preferLowRes = false;
+	let debugEnabled = false;
 	/** @type {Feed[]} */
 	let feeds = [];
 
@@ -123,6 +124,7 @@ function newViewer($parent, monitors, streamer, ptz) {
 						streamer,
 						buttons,
 						feeds.length * START_STAGGER_MS,
+						debugEnabled,
 					),
 				);
 			}
@@ -140,6 +142,7 @@ function newViewer($parent, monitors, streamer, ptz) {
 		},
 		enableDebugging() {
 			console.log("enabling debugging");
+			debugEnabled = true;
 			for (const feed of feeds) {
 				if (feed.enableDebugging !== undefined) {
 					feed.enableDebugging();

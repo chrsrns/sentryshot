@@ -1020,6 +1020,140 @@ describe("feed", () => {
 		expect(playMock).toHaveBeenCalledTimes(1);
 		cleanupFakeMse(consoleError, consoleWarn);
 	});
+
+	test("debug disabled suppresses startup info and restart warnings", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+		const consoleInfo = jest.spyOn(console, "info").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(20000);
+		expect(feed.elem.querySelector("pre")).toBeNull();
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+		consoleInfo.mockRestore();
+
+		expect(consoleInfo).not.toHaveBeenCalled();
+		expect(consoleWarn).not.toHaveBeenCalled();
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("debug enabled emits startup info, restart warning, and overlay stats", async () => {
+		jest.useFakeTimers();
+		let playCalls = 0;
+		const fetches = [];
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			playCalls += 1;
+			if (playCalls === 1) {
+				return Promise.resolve({
+					status: 200,
+					arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+		const consoleInfo = jest.spyOn(console, "info").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, [], 0, true);
+		await jest.advanceTimersByTimeAsync(1000);
+		const $video = feed.elem.querySelector("video");
+		// @ts-ignore
+		$video.ontimeupdate();
+
+		expect(consoleInfo).toHaveBeenCalledWith(
+			expect.stringContaining("stream a:"),
+		);
+		expect(consoleInfo).toHaveBeenCalledWith(
+			expect.stringContaining("fetch="),
+		);
+		let pre = feed.elem.querySelector("pre");
+		expect(pre && pre.textContent).toContain("restarts=0 fetch=");
+
+		// Playing stall -> restart -> overlay refresh with restarts=1.
+		await jest.advanceTimersByTimeAsync(14000);
+		expect(consoleWarn).toHaveBeenCalledWith(
+			expect.stringContaining("playback stalled"),
+		);
+		pre = feed.elem.querySelector("pre");
+		expect(pre && pre.textContent).toContain("restarts=1");
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+		consoleInfo.mockRestore();
+		expect(consoleError).not.toHaveBeenCalled();
+	});
+
+	test("enabling debug after an attempt does not retroactively emit startup info", async () => {
+		jest.useFakeTimers();
+		let playCalls = 0;
+		const fetches = [];
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			fetches.push(u);
+			if (u.includes("start-session")) {
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			playCalls += 1;
+			if (playCalls === 1) {
+				return Promise.resolve({
+					status: 200,
+					arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+		const consoleInfo = jest.spyOn(console, "info").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(1000);
+		const $video = feed.elem.querySelector("video");
+		// @ts-ignore
+		$video.ontimeupdate();
+		expect(consoleInfo).not.toHaveBeenCalled();
+
+		feed.enableDebugging();
+		// @ts-ignore
+		$video.ontimeupdate();
+		expect(consoleInfo).not.toHaveBeenCalled();
+		const pre = feed.elem.querySelector("pre");
+		expect(pre && pre.textContent).toContain("restarts=0");
+
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+		consoleInfo.mockRestore();
+	});
 });
 
 /*

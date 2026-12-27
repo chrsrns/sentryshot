@@ -62,6 +62,7 @@ function raceWithSignal(promise, signal) {
  * @param {"hls" | "sp"} streamer
  * @param {Button[]} buttons
  * @param {number=} startDelayMs
+ * @param {boolean=} debugEnabled
  * @return {Feed}
  */
 function newStreamer(
@@ -70,10 +71,17 @@ function newStreamer(
 	streamer,
 	buttons = [],
 	startDelayMs = 0,
+	debugEnabled = false,
 ) {
 	return streamer === "sp"
-		? newSlowPollStream(monitor, preferLowRes, buttons, startDelayMs)
-		: newFeed(Hls, monitor, preferLowRes, buttons, startDelayMs);
+		? newSlowPollStream(
+				monitor,
+				preferLowRes,
+				buttons,
+				startDelayMs,
+				debugEnabled,
+			)
+		: newFeed(Hls, monitor, preferLowRes, buttons, startDelayMs, debugEnabled);
 }
 
 /**
@@ -81,9 +89,16 @@ function newStreamer(
  * @param {boolean} preferLowRes
  * @param {Button[]} buttons
  * @param {number=} startDelayMs
+ * @param {boolean=} debugEnabled
  * @return {Feed}
  */
-function newSlowPollStream(monitor, preferLowRes, buttons = [], startDelayMs = 0) {
+function newSlowPollStream(
+	monitor,
+	preferLowRes,
+	buttons = [],
+	startDelayMs = 0,
+	debugEnabled = false,
+) {
 	const monitorId = monitor["id"];
 	const subStream = monitor.hasSubStream && preferLowRes;
 	const mainCodec = (monitor["codec"] || "").split(".")[0];
@@ -174,6 +189,9 @@ function newSlowPollStream(monitor, preferLowRes, buttons = [], startDelayMs = 0
 	}
 	const abort = new AbortController();
 	const debugOverlay = newDebugOverlay(elem);
+	if (debugEnabled) {
+		debugOverlay.enable();
+	}
 	const $nameOverlay = elem.querySelector(".player-overlay");
 	/** @param {string} family */
 	const setBadge = (family) => {
@@ -349,6 +367,7 @@ async function newStream(
 	/** @type {Error | undefined} */
 	let fatalError;
 	let nRestartCount = 0;
+	let startupStats = "";
 	// Stable across restarts: the server re-anchors this session instead of
 	// allocating a new slot, so restart storms don't churn the session table.
 	const sessionId = Math.floor(Math.random() * 99999);
@@ -367,6 +386,17 @@ async function newStream(
 		if (onBadge) {
 			onBadge(mainCodec);
 		}
+	};
+
+	const refreshOverlayStats = () => {
+		if (!debugOverlay.enabled()) {
+			return;
+		}
+		const stats =
+			nRestartCount > 0 || startupStats !== ""
+				? `restarts=${nRestartCount} ${startupStats}`.trim()
+				: "";
+		debugOverlay.setStats(stats);
 	};
 
 	// Autoplay can be blocked (e.g. Firefox Android treating the element as
@@ -409,6 +439,9 @@ async function newStream(
 	/** @param {AbortSignal} signal */
 	const run = async (signal) => {
 		const t0 = performance.now();
+		let tFirstResponse = -1;
+		let tFirstAppend = -1;
+		let startupLogged = false;
 		let hasPresentedFrame = false;
 		let lastTimeUpdateAt = 0;
 		let startTimeMs = 0;
@@ -542,6 +575,16 @@ async function newStream(
 			}
 			hasPresentedFrame = true;
 			lastTimeUpdateAt = performance.now();
+			if (!startupLogged && tFirstAppend >= 0) {
+				startupLogged = true;
+				const now = performance.now();
+				startupStats = `fetch=${Math.round(tFirstResponse - t0)}ms append=${Math.round(tFirstAppend - tFirstResponse)}ms firstFrame=${Math.round(now - t0)}ms`;
+				if (debugOverlay.enabled()) {
+					console.info(
+						`stream ${monitorId}: ${startupStats} (stall restarts: ${nRestartCount})`,
+					);
+				}
+			}
 			if (debugOverlay.enabled()) {
 				const currentTimeMs = $video.currentTime * 1000;
 				const delayMs = Date.now() - (startTimeMs + currentTimeMs);
@@ -555,12 +598,17 @@ async function newStream(
 				}
 				const bufferMs = endMs - currentTimeMs;
 				const playbackRate = $video.playbackRate;
+				const stats =
+					nRestartCount > 0 || startupStats !== ""
+						? `restarts=${nRestartCount} ${startupStats}`.trim()
+						: "";
 				debugOverlay.update(
 					playbackRate,
 					targetDelayMs,
 					delayMs,
 					bufferMs,
 					lastError,
+					stats,
 				);
 			}
 		};
@@ -578,6 +626,9 @@ async function newStream(
 				);
 			}
 			const buf = await raceWithSignal(response.arrayBuffer(), signal);
+			if (tFirstResponse < 0) {
+				tFirstResponse = performance.now();
+			}
 
 			let prevEnd;
 			if (sourceBuffer.buffered.length > 0) {
@@ -592,6 +643,9 @@ async function newStream(
 			}
 			sourceBuffer.appendBuffer(buf);
 			await raceWithSignal(waitForUpdateEnd, signal);
+			if (tFirstAppend < 0) {
+				tFirstAppend = performance.now();
+			}
 
 			const end =
 				sourceBuffer.buffered.length > 0 ? sourceBuffer.buffered.end(0) : 0;
@@ -680,6 +734,7 @@ async function newStream(
 			}
 		}
 		abort.abort();
+		refreshOverlayStats();
 		if (cancelled) {
 			return;
 		}
@@ -715,7 +770,8 @@ async function newStream(
 
 /**
  * @typedef DebugOvelay
- * @property {(playbackRate: number, targetDelay: number, delayMs: number, bufferMs: number, error: String) => void} update
+ * @property {(playbackRate: number, targetDelay: number, delayMs: number, bufferMs: number, error: String, stats?: String) => void} update
+ * @property {(stats: String) => void} setStats
  * @property {() => void} enable
  * @property {() => boolean} enabled
  */
@@ -731,31 +787,49 @@ function newDebugOverlay(element) {
 	let $pre;
 
 	let rendered = false;
+	let playbackRate = 0;
+	let targetDelay = 0;
+	let delayMs = 0;
+	let bufferMs = 0;
+	let error = "";
+	let stats = "";
 	const render = () => {
-		$pre = document.createElement("pre");
-		$pre.id = id;
-		$pre.style.cssText =
-			"position: absolute; top: 0; left: 1em; font-size: 0.6em; background: white; opacity: 0.5;";
-		element.append($pre);
-	};
-
-	return {
-		update(playbackRate, targetDelay, delayMs, bufferMs, error = "") {
-			if (!enabled) {
-				return;
-			}
-			if (!rendered) {
-				render();
-				rendered = true;
-			}
-			if (error !== "") {
-				error = `error: ${error}`;
-			}
-			$pre.textContent = `playbackRate: ${playbackRate.toFixed(2)}
+		if (!rendered) {
+			$pre = document.createElement("pre");
+			$pre.id = id;
+			$pre.style.cssText =
+				"position: absolute; top: 0; left: 1em; font-size: 0.6em; background: white; opacity: 0.5;";
+			element.append($pre);
+			rendered = true;
+		}
+		const errorLine = error === "" ? "" : `error: ${error}`;
+		const statsLine = stats === "" ? "" : `\n${stats}`;
+		$pre.textContent = `playbackRate: ${playbackRate.toFixed(2)}
 targetDelay: ${targetDelay}ms
 delay: ${Math.round(delayMs)}ms
 buffer: ${Math.round(bufferMs)}ms
-${error}`;
+${errorLine}${statsLine}`;
+	};
+
+	return {
+		update(pr, td, dm, bm, err = "", st = "") {
+			if (!enabled) {
+				return;
+			}
+			playbackRate = pr;
+			targetDelay = td;
+			delayMs = dm;
+			bufferMs = bm;
+			error = err;
+			stats = st;
+			render();
+		},
+		setStats(st) {
+			stats = st;
+			if (!enabled) {
+				return;
+			}
+			render();
 		},
 		enable() {
 			enabled = true;
