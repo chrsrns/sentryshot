@@ -33,6 +33,17 @@ stream.m3u8
 const flush = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe("feed", () => {
+	const originalPlay = HTMLMediaElement.prototype.play;
+	/** @type {any} */
+	let playMock;
+	beforeEach(() => {
+		playMock = jest.fn(() => Promise.resolve());
+		HTMLMediaElement.prototype.play = playMock;
+	});
+	afterEach(() => {
+		HTMLMediaElement.prototype.play = originalPlay;
+	});
+
 	test("unsupported playlist codec alerts and skips hls", async () => {
 		MockHls.instances = [];
 		global.fetch = () =>
@@ -198,10 +209,8 @@ describe("feed", () => {
 		MockHls.instances = [];
 		const originalIsSupported = MockHls.isSupported;
 		const originalCanPlayType = HTMLMediaElement.prototype.canPlayType;
-		const originalPlay = HTMLMediaElement.prototype.play;
 		MockHls.isSupported = () => false;
 		HTMLMediaElement.prototype.canPlayType = () => "maybe";
-		HTMLMediaElement.prototype.play = jest.fn(() => Promise.resolve());
 		const fetches = [];
 		global.fetch = (url) => {
 			fetches.push(String(url));
@@ -213,8 +222,63 @@ describe("feed", () => {
 		feed.destroy();
 		MockHls.isSupported = originalIsSupported;
 		HTMLMediaElement.prototype.canPlayType = originalCanPlayType;
-		HTMLMediaElement.prototype.play = originalPlay;
 
 		expect(fetches.some((u) => u.includes("stream.m3u8"))).toBe(true);
+		expect(playMock).toHaveBeenCalled();
+	});
+
+	test("HLS video is muted via property and play requested after init", async () => {
+		MockHls.instances = [];
+		global.fetch = () =>
+			Promise.resolve({
+				text: () => Promise.resolve(playlistWithCodec("avc1.64001E")),
+			});
+		// @ts-ignore
+		window.MediaSource = { isTypeSupported: () => true };
+
+		const feed = newFeed(MockHls, { id: "a" }, false, []);
+		const $video = feed.elem.querySelector("video");
+		await flush();
+		feed.destroy();
+		// @ts-ignore
+		delete window.MediaSource;
+
+		expect($video.muted).toBe(true);
+		expect(MockHls.instances.length).toBe(1);
+		expect(playMock).toHaveBeenCalled();
+	});
+
+	test("blocked HLS autoplay retries on pointerdown and destroy removes listener", async () => {
+		MockHls.instances = [];
+		playMock.mockRejectedValueOnce(
+			new DOMException("autoplay blocked", "NotAllowedError"),
+		);
+		global.fetch = () =>
+			Promise.resolve({
+				text: () => Promise.resolve(playlistWithCodec("avc1.64001E")),
+			});
+		// @ts-ignore
+		window.MediaSource = { isTypeSupported: () => true };
+
+		const feed = newFeed(MockHls, { id: "a" }, false, []);
+		await flush();
+		expect(playMock).toHaveBeenCalledTimes(1);
+
+		document.dispatchEvent(new Event("pointerdown"));
+		await flush();
+		expect(playMock).toHaveBeenCalledTimes(2);
+
+		playMock.mockRejectedValue(
+			new DOMException("autoplay blocked", "NotAllowedError"),
+		);
+		document.dispatchEvent(new Event("pointerdown"));
+		await flush();
+		feed.destroy();
+		const callsAfterDestroy = playMock.mock.calls.length;
+		document.dispatchEvent(new Event("pointerdown"));
+		await flush();
+		expect(playMock.mock.calls.length).toBe(callsAfterDestroy);
+		// @ts-ignore
+		delete window.MediaSource;
 	});
 });

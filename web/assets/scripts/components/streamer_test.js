@@ -9,6 +9,17 @@ import { newSlowPollStream, newStreamerBtn } from "./streamer.js";
 import { jest } from "@jest/globals";
 
 describe("feed", () => {
+	const originalPlay = HTMLMediaElement.prototype.play;
+	/** @type {any} */
+	let playMock;
+	beforeEach(() => {
+		playMock = jest.fn(() => Promise.resolve());
+		HTMLMediaElement.prototype.play = playMock;
+	});
+	afterEach(() => {
+		HTMLMediaElement.prototype.play = originalPlay;
+	});
+
 	test("unsupported codec surfaces a fatal error without retrying", async () => {
 		const fetches = [];
 		global.fetch = (url) => {
@@ -921,6 +932,93 @@ describe("feed", () => {
 		expect(fetches.some((u) => u.includes("start-session"))).toBe(true);
 		feed.destroy();
 		jest.useRealTimers();
+	});
+
+	test("video is muted via property and play is requested", async () => {
+		jest.useFakeTimers();
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		const $video = feed.elem.querySelector("video");
+		await jest.advanceTimersByTimeAsync(0);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+
+		expect($video.muted).toBe(true);
+		expect(playMock).toHaveBeenCalled();
+	});
+
+	test("blocked autoplay retries on the first pointerdown and disarms", async () => {
+		jest.useFakeTimers();
+		playMock.mockRejectedValueOnce(
+			new DOMException("autoplay blocked", "NotAllowedError"),
+		);
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+
+		document.dispatchEvent(new Event("pointerdown"));
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(2);
+
+		document.dispatchEvent(new Event("pointerdown"));
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(2);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+	});
+
+	test("AbortError play rejection does not arm pointerdown retry", async () => {
+		jest.useFakeTimers();
+		playMock.mockRejectedValueOnce(
+			new DOMException("play interrupted", "AbortError"),
+		);
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+
+		document.dispatchEvent(new Event("pointerdown"));
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+		feed.destroy();
+		cleanupFakeMse(consoleError, consoleWarn);
+	});
+
+	test("destroy removes pointerdown retry listener", async () => {
+		jest.useFakeTimers();
+		playMock.mockRejectedValue(
+			new DOMException("autoplay blocked", "NotAllowedError"),
+		);
+		const fetches = [];
+		installStartSessionFetch(fetches);
+		installFakeMse({ sourceOpen: true, updateEnd: true });
+		const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+		const consoleWarn = jest.spyOn(console, "warn").mockImplementation(() => {});
+
+		const feed = newSlowPollStream({ id: "a", name: "m" }, true, []);
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+		feed.destroy();
+		document.dispatchEvent(new Event("pointerdown"));
+		await jest.advanceTimersByTimeAsync(0);
+		expect(playMock).toHaveBeenCalledTimes(1);
+		cleanupFakeMse(consoleError, consoleWarn);
 	});
 });
 

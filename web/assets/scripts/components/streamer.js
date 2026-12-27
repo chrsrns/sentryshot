@@ -122,6 +122,10 @@ function newSlowPollStream(monitor, preferLowRes, buttons = [], startDelayMs = 0
 			type="video/mp4"
 		></video>
 	`);
+	// Firefox does not honor the muted content attribute on dynamically
+	// created video elements; without the property autoplay is treated as
+	// audible and blocked.
+	$video.muted = true;
 	const checkboxID = uniqueID();
 	const elem = htmlToElem(
 		/* HTML */ `
@@ -365,6 +369,43 @@ async function newStream(
 		}
 	};
 
+	// Autoplay can be blocked (e.g. Firefox Android treating the element as
+	// audible): retry play() on the first user gesture anywhere on the page.
+	let gestureArmed = false;
+	function onGesture() {
+		gestureArmed = false;
+		document.removeEventListener("pointerdown", onGesture);
+		tryPlay();
+	}
+	function tryPlay() {
+		if (!$video.paused || typeof $video.play !== "function") {
+			return;
+		}
+		const promise = $video.play();
+		if (promise === undefined || typeof promise.then !== "function") {
+			return;
+		}
+		promise
+			.then(() => {
+				if (gestureArmed) {
+					gestureArmed = false;
+					document.removeEventListener("pointerdown", onGesture);
+				}
+				return true;
+			})
+			.catch((error) => {
+				if (
+					error instanceof DOMException &&
+					error.name === "NotAllowedError" &&
+					!gestureArmed
+				) {
+					gestureArmed = true;
+					document.addEventListener("pointerdown", onGesture);
+				}
+				return false;
+			});
+	}
+
 	/** @param {AbortSignal} signal */
 	const run = async (signal) => {
 		const t0 = performance.now();
@@ -486,6 +527,7 @@ async function newStream(
 			mediaSource.addEventListener("sourceopen", resolve, { once: true });
 		});
 		$video.src = URL.createObjectURL(mediaSource);
+		tryPlay();
 		await raceWithSignal(waitForSourceOpen, signal);
 
 		const sourceBuffer = mediaSource.addSourceBuffer(mimeCodec);
@@ -586,6 +628,10 @@ async function newStream(
 	}
 	parentSignal.addEventListener("abort", () => {
 		cancelled = true;
+		if (gestureArmed) {
+			gestureArmed = false;
+			document.removeEventListener("pointerdown", onGesture);
+		}
 		abort.abort("parent aborted");
 	});
 

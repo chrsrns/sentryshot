@@ -74,6 +74,10 @@ function newFeed(Hls, monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 			playsinline
 		></video>
 	`);
+	// Firefox does not honor the muted content attribute on dynamically
+	// created video elements; without the property autoplay is treated as
+	// audible and blocked.
+	$video.muted = true;
 	const elem = htmlToElem(
 		//
 		`<div class="flex justify-center"></div>`,
@@ -116,6 +120,41 @@ function newFeed(Hls, monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 
 	let destroyed = false;
 	const abort = new AbortController();
+	// Autoplay can be blocked: retry play() on the first user gesture.
+	let gestureArmed = false;
+	function onGesture() {
+		gestureArmed = false;
+		document.removeEventListener("pointerdown", onGesture);
+		tryPlay();
+	}
+	function tryPlay() {
+		if (!$video.paused || typeof $video.play !== "function") {
+			return;
+		}
+		const promise = $video.play();
+		if (promise === undefined || typeof promise.then !== "function") {
+			return;
+		}
+		promise
+			.then(() => {
+				if (gestureArmed) {
+					gestureArmed = false;
+					document.removeEventListener("pointerdown", onGesture);
+				}
+				return true;
+			})
+			.catch((error) => {
+				if (
+					error instanceof DOMException &&
+					error.name === "NotAllowedError" &&
+					!gestureArmed
+				) {
+					gestureArmed = true;
+					document.addEventListener("pointerdown", onGesture);
+				}
+				return false;
+			});
+	}
 	const begin = () => {
 		if (destroyed) {
 			return;
@@ -128,6 +167,7 @@ function newFeed(Hls, monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 						console.log(error);
 					};
 					hls.init($video, index);
+					tryPlay();
 				};
 				// Gate on the playlist-declared codec; hls.js would hit an
 				// unsupported MSE error it can only log. Fails open on
@@ -158,7 +198,7 @@ function newFeed(Hls, monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 				fetch(stream).then(() => {
 					$video.controls = true;
 					$video.src = index;
-					$video.play();
+					tryPlay();
 				});
 			} else {
 				alert("unsupported browser");
@@ -186,6 +226,10 @@ function newFeed(Hls, monitor, preferLowRes, buttons = [], startDelayMs = 0) {
 		elem,
 		destroy() {
 			destroyed = true;
+			if (gestureArmed) {
+				gestureArmed = false;
+				document.removeEventListener("pointerdown", onGesture);
+			}
 			abort.abort("cancelled");
 			hls?.destroy();
 		},
