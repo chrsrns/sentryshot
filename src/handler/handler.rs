@@ -587,7 +587,6 @@ pub async fn streamer_start_session_handler(
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             (headers, Json(v)).into_response()
         }
-        SessionAlreadyExist => (StatusCode::BAD_REQUEST, "session already exists").into_response(),
         NotReady | MuxerNotExist | StreamerCancelled | MuxerCancelled => {
             StatusCode::NOT_FOUND.into_response()
         }

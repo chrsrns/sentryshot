@@ -4,6 +4,7 @@
 
 import { uidReset } from "./libs/common.js";
 import { newViewer, resBtn } from "./live.js";
+import { jest } from "@jest/globals";
 
 class mockHls {
 	constructor() {}
@@ -359,5 +360,130 @@ describe("live ptz overlay", () => {
 			await Promise.resolve();
 		}
 		expect(calls.some((c) => c.body.command === "stop")).toBe(true);
+	});
+});
+
+describe("live stagger", () => {
+	const mkMonitors = () => [
+		{ enable: true, id: "m1", name: "cam1", hasSubStream: false },
+		{ enable: true, id: "m2", name: "cam2", hasSubStream: false },
+	];
+
+	test("reset staggers tile starts and re-applies on reset", async () => {
+		jest.useFakeTimers();
+		uidReset();
+		document.body.innerHTML = `<div></div>`;
+		const element = document.querySelector("div");
+		const fetches = [];
+		global.fetch = (url) => {
+			fetches.push(String(url));
+			return new Promise(() => {});
+		};
+
+		// @ts-ignore
+		const viewer = newViewer(element, mkMonitors(), "sp");
+		viewer.reset();
+		await jest.advanceTimersByTimeAsync(0);
+		expect(fetches.filter((u) => u.includes("monitor-id=m1"))).toHaveLength(1);
+		expect(fetches.filter((u) => u.includes("monitor-id=m2"))).toHaveLength(0);
+
+		await jest.advanceTimersByTimeAsync(400);
+		expect(fetches.filter((u) => u.includes("monitor-id=m2"))).toHaveLength(1);
+
+		// Reset re-applies the stagger delays.
+		const before = fetches.length;
+		viewer.reset();
+		await jest.advanceTimersByTimeAsync(0);
+		expect(fetches).toHaveLength(before + 1);
+		await jest.advanceTimersByTimeAsync(400);
+		expect(fetches).toHaveLength(before + 2);
+		jest.clearAllTimers();
+		jest.useRealTimers();
+	});
+
+	test("viewer debug stays enabled across reset", async () => {
+		jest.useFakeTimers();
+		uidReset();
+		document.body.innerHTML = `<div></div>`;
+		const element = document.querySelector("div");
+		const originalPlay = HTMLMediaElement.prototype.play;
+		const playMock = jest.fn(() => Promise.resolve());
+		HTMLMediaElement.prototype.play = playMock;
+		const served = new Set();
+		global.fetch = (url, opts = {}) => {
+			const u = String(url);
+			if (u.includes("start-session")) {
+				return Promise.resolve({
+					status: 200,
+					json: () =>
+						Promise.resolve({
+							startTimeNs: "0",
+							codecs: "avc1.42E01E",
+						}),
+				});
+			}
+			const params = new URL(u).searchParams;
+			const key = `${params.get("monitor-id")}-${params.get("session-id")}`;
+			if (!served.has(key)) {
+				served.add(key);
+				return Promise.resolve({
+					status: 200,
+					arrayBuffer: () => Promise.resolve(new ArrayBuffer(4)),
+				});
+			}
+			return new Promise((_resolve, reject) => {
+				opts.signal.addEventListener("abort", () => reject(opts.signal.reason));
+			});
+		};
+		// @ts-ignore
+		function FakeMediaSource() {}
+		FakeMediaSource.isTypeSupported = () => true;
+		FakeMediaSource.prototype.addEventListener = (type, fn) => {
+			if (type === "sourceopen") fn();
+		};
+		FakeMediaSource.prototype.addSourceBuffer = () => ({
+			buffered: { length: 0 },
+			addEventListener(type, fn) {
+				if (type === "updateend") fn();
+			},
+			appendBuffer() {},
+			remove() {},
+		});
+		// @ts-ignore
+		window.MediaSource = FakeMediaSource;
+		// @ts-ignore
+		URL.createObjectURL = () => "blob:x";
+		const consoleInfo = jest.spyOn(console, "info").mockImplementation(() => {});
+
+		// @ts-ignore
+		const viewer = newViewer(
+			element,
+			[{ enable: true, id: "m1", name: "cam1", hasSubStream: false }],
+			"sp",
+		);
+		viewer.reset();
+		await jest.advanceTimersByTimeAsync(0);
+		viewer.enableDebugging();
+		// Recreating feeds after reset must inherit the viewer debug flag.
+		viewer.reset();
+		await jest.advanceTimersByTimeAsync(1000);
+		const $video = element.querySelector("video");
+		// @ts-ignore
+		$video.ontimeupdate();
+		await jest.advanceTimersByTimeAsync(0);
+
+		expect(consoleInfo).toHaveBeenCalledWith(
+			expect.stringContaining("stream m1:"),
+		);
+
+		viewer.reset();
+		jest.clearAllTimers();
+		jest.useRealTimers();
+		consoleInfo.mockRestore();
+		HTMLMediaElement.prototype.play = originalPlay;
+		// @ts-ignore
+		delete window.MediaSource;
+		// @ts-ignore
+		delete URL.createObjectURL;
 	});
 });

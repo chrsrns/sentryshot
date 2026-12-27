@@ -30,6 +30,10 @@ import { applyAudioMarks, newLiveAudio } from "./components/audio.js";
  * @property {{[x: string]: any}} configs
  */
 
+// Delay between tile starts so simultaneous decoder inits don't starve
+// each other on mobile.
+const START_STAGGER_MS = 400;
+
 /**
  * @param {Element} $parent
  * @param {MonitorsInfo} monitors
@@ -51,6 +55,7 @@ function newViewer($parent, monitors, streamer, ptz) {
 
 	const sortedMonitors = sortByName(monitors);
 	let preferLowRes = false;
+	let debugEnabled = false;
 	/** @type {Feed[]} */
 	let feeds = [];
 
@@ -112,7 +117,16 @@ function newViewer($parent, monitors, streamer, ptz) {
 						audioControllers.push(audio.controller);
 					}
 				}
-				feeds.push(newStreamer(monitor, preferLowRes, streamer, buttons));
+				feeds.push(
+					newStreamer(
+						monitor,
+						preferLowRes,
+						streamer,
+						buttons,
+						feeds.length * START_STAGGER_MS,
+						debugEnabled,
+					),
+				);
 			}
 
 			const fragment = new DocumentFragment();
@@ -128,6 +142,7 @@ function newViewer($parent, monitors, streamer, ptz) {
 		},
 		enableDebugging() {
 			console.log("enabling debugging");
+			debugEnabled = true;
 			for (const feed of feeds) {
 				if (feed.enableDebugging !== undefined) {
 					feed.enableDebugging();

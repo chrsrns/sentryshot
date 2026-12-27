@@ -2,7 +2,7 @@
 
 // @ts-check
 
-import { uniqueID, htmlToElem } from "../libs/common.js";
+import { uniqueID, htmlToElem, sleep } from "../libs/common.js";
 
 const hlsConfig = {
 	maxDelaySec: 2,
@@ -32,9 +32,21 @@ const hlsConfig = {
  * @param {Monitor} monitor
  * @param {boolean} preferLowRes
  * @param {Button[]} buttons
+ * @param {number=} startDelayMs
+ * @param {boolean=} debugEnabled
  * @return {Feed}
  */
-function newFeed(Hls, monitor, preferLowRes, buttons = []) {
+function newFeed(
+	Hls,
+	monitor,
+	preferLowRes,
+	buttons = [],
+	startDelayMs = 0,
+	debugEnabled = false,
+) {
+	if (debugEnabled) {
+		// Diagnostics are SP-only; HLS accepts and ignores the flag.
+	}
 	const id = monitor["id"];
 
 	let res = "";
@@ -73,6 +85,10 @@ function newFeed(Hls, monitor, preferLowRes, buttons = []) {
 			playsinline
 		></video>
 	`);
+	// Firefox does not honor the muted content attribute on dynamically
+	// created video elements; without the property autoplay is treated as
+	// audible and blocked.
+	$video.muted = true;
 	const elem = htmlToElem(
 		//
 		`<div class="flex justify-center"></div>`,
@@ -113,56 +129,120 @@ function newFeed(Hls, monitor, preferLowRes, buttons = []) {
 		}
 	}
 
-	try {
-		if (Hls.isSupported()) {
-			const initHls = () => {
-				hls = new Hls(hlsConfig);
-				hls.onError = (error) => {
-					console.log(error);
-				};
-				hls.init($video, index);
-			};
-			// Gate on the playlist-declared codec; hls.js would hit an
-			// unsupported MSE error it can only log. Fails open on
-			// fetch/parse failure to preserve the down-monitor path.
-			fetch(index)
-				.then((response) => response.text())
-				.then((playlist) => {
-					const match = playlist.match(/CODECS="([^"]+)"/);
-					const codec = match === null ? undefined : match[1];
-					/** @type {typeof MediaSource | undefined} */
-					// @ts-ignore
-					const SourceApi = window.ManagedMediaSource || window.MediaSource;
-					if (
-						codec !== undefined &&
-						SourceApi !== undefined &&
-						!SourceApi.isTypeSupported(`video/mp4; codecs="${codec}"`)
-					) {
-						alert(`codec unsupported by this browser: ${codec}`);
-						return;
-					}
-					initHls();
-				})
-				.catch(initHls);
-		} else if ($video.canPlayType("application/vnd.apple.mpegurl")) {
-			// since it's not possible to detect timeout errors in iOS,
-			// wait for the playlist to be available before starting the stream
-			// eslint-disable-next-line promise/always-return,promise/catch-or-return
-			fetch(stream).then(() => {
-				$video.controls = true;
-				$video.src = index;
-				$video.play();
-			});
-		} else {
-			alert("unsupported browser");
+	let destroyed = false;
+	const abort = new AbortController();
+	// Autoplay can be blocked: retry play() on the first user gesture.
+	let gestureArmed = false;
+	function onGesture() {
+		gestureArmed = false;
+		document.removeEventListener("pointerdown", onGesture);
+		tryPlay();
+	}
+	function tryPlay() {
+		if (!$video.paused || typeof $video.play !== "function") {
+			return;
 		}
-	} catch (error) {
-		alert(`error: ${error}`);
+		const promise = $video.play();
+		if (promise === undefined || typeof promise.then !== "function") {
+			return;
+		}
+		promise
+			.then(() => {
+				if (gestureArmed) {
+					gestureArmed = false;
+					document.removeEventListener("pointerdown", onGesture);
+				}
+				return true;
+			})
+			.catch((error) => {
+				if (
+					!destroyed &&
+					error instanceof DOMException &&
+					error.name === "NotAllowedError" &&
+					!gestureArmed
+				) {
+					gestureArmed = true;
+					document.addEventListener("pointerdown", onGesture);
+				}
+				return false;
+			});
+	}
+	const begin = () => {
+		if (destroyed) {
+			return;
+		}
+		try {
+			if (Hls.isSupported()) {
+				const initHls = () => {
+					hls = new Hls(hlsConfig);
+					hls.onError = (error) => {
+						console.log(error);
+					};
+					hls.init($video, index);
+					tryPlay();
+				};
+				// Gate on the playlist-declared codec; hls.js would hit an
+				// unsupported MSE error it can only log. Fails open on
+				// fetch/parse failure to preserve the down-monitor path.
+				fetch(index)
+					.then((response) => response.text())
+					.then((playlist) => {
+						const match = playlist.match(/CODECS="([^"]+)"/);
+						const codec = match === null ? undefined : match[1];
+						/** @type {typeof MediaSource | undefined} */
+						// @ts-ignore
+						const SourceApi = window.ManagedMediaSource || window.MediaSource;
+						if (
+							codec !== undefined &&
+							SourceApi !== undefined &&
+							!SourceApi.isTypeSupported(`video/mp4; codecs="${codec}"`)
+						) {
+							alert(`codec unsupported by this browser: ${codec}`);
+							return;
+						}
+						initHls();
+					})
+					.catch(initHls);
+			} else if ($video.canPlayType("application/vnd.apple.mpegurl")) {
+				// since it's not possible to detect timeout errors in iOS,
+				// wait for the playlist to be available before starting the stream
+				// eslint-disable-next-line promise/always-return,promise/catch-or-return
+				fetch(stream).then(() => {
+					$video.controls = true;
+					$video.src = index;
+					tryPlay();
+				});
+			} else {
+				alert("unsupported browser");
+			}
+		} catch (error) {
+			alert(`error: ${error}`);
+		}
+	};
+	if (startDelayMs > 0 && Hls.isSupported()) {
+		sleep(abort.signal, startDelayMs)
+			.then((aborted) => {
+				if (!aborted && !destroyed) {
+					begin();
+				}
+				return aborted;
+			})
+			.catch((error) => {
+				return error;
+			});
+	} else {
+		begin();
 	}
 
 	return {
 		elem,
 		destroy() {
+			destroyed = true;
+			if (gestureArmed) {
+				gestureArmed = false;
+				document.removeEventListener("pointerdown", onGesture);
+			}
+			abort.abort("cancelled");
 			hls?.destroy();
 		},
 	};
